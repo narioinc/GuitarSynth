@@ -366,6 +366,9 @@ typedef struct {
     int      comb_hops_left;       // Remaining hops (ms) of arpeggio comb cancellation
     float    track_lpf_state;      // Upgrade #4: 1-pole pitch-tracking sustain LPF state
     float    track_lpf_alpha;      // 1-pole LPF alpha tuned to 2.4 * f0 during sustain
+    float    low160_z1;            // 2-pole 160 Hz LPF state 1 (Bass-Band Fundamental Guard)
+    float    low160_z2;            // 2-pole 160 Hz LPF state 2
+    float    low_energy_ratio;     // Smoothed ratio of <160Hz RMS to total 12kHz RMS
     float    smoothed_midi;        // Continuous MIDI pitch (float)
     float    med_hist[3];          // Median-of-3 pitch outlier suppressor (sustain only)
     int      med_idx;
@@ -578,9 +581,15 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
     g_telem.clarity      = pr->clarity;
     g_telem.cents_offset = (midi_f - (float)nearest) * 100.0f;
 
-    // 3. Zero-Wait Note On Trigger
+    // 3. Zero-Wait Note On Trigger (with Bass-Band Fundamental Guard!)
+    //    If strong <160 Hz energy is present (low_energy_ratio > 0.38), block premature
+    //    harmonic Note-On locks above 210 Hz (e.g. E4/E3 on an open Low-E2 pluck!).
     if (!s_sm.note_active) {
         if (s_sm.env_gate < gate_open) return;
+        if (s_sm.low_energy_ratio > 0.38f && pr->freq_hz > 210.0f) {
+            s_sm.stable_count = 0;
+            return;
+        }
 
         if (pr->clarity >= 0.88f || (nearest == s_sm.candidate_note && ++s_sm.stable_count >= 1)) {
             uint8_t vel = rms_to_velocity(s_sm.onset_peak > hop_peak ? s_sm.onset_peak : hop_peak);
@@ -852,7 +861,21 @@ static void process_audio_chunk(const int16_t *pcm48, int n48, float dt_ms)
         }
     }
 
-    // Update 24 kHz & 12 kHz sliding history buffers
+    // Update 24 kHz & 12 kHz sliding history buffers + 2-pole 160 Hz Bass-Band Guard
+    // (160 Hz @ 12 kHz -> alpha = 1 - exp(-2*pi*160/12000) = 0.0803)
+    // Passes 79% of Low E2 (82.4 Hz) vs only 19% of High E4 (330 Hz) -> 17x energy separation!
+    float sum_12k_sq = 0.0f;
+    float sum_low_sq = 0.0f;
+    for (int i = 0; i < n12; i++) {
+        float v = decim12_new[i];
+        sum_12k_sq += v * v;
+        s_sm.low160_z1 += 0.0803f * (v - s_sm.low160_z1);
+        s_sm.low160_z2 += 0.0803f * (s_sm.low160_z1 - s_sm.low160_z2);
+        sum_low_sq += s_sm.low160_z2 * s_sm.low160_z2;
+    }
+    float inst_low_ratio = (sum_12k_sq > 1e-8f) ? sqrtf(sum_low_sq / sum_12k_sq) : 0.0f;
+    s_sm.low_energy_ratio = 0.75f * s_sm.low_energy_ratio + 0.25f * inst_low_ratio;
+
     memmove(s_decim24_hist, s_decim24_hist + n24, (DECIM24_HIST_LEN - n24) * sizeof(float));
     memcpy(s_decim24_hist + (DECIM24_HIST_LEN - n24), decim24_new, n24 * sizeof(float));
 
