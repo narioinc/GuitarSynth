@@ -140,6 +140,7 @@ static void handle_rx_frame(const uint8_t *buf, size_t len)
         g_params.arp_div          = (wp.arp_div != 0) ? 1 : 0;
         g_params.hum_notch_hz     = (wp.hum_notch_hz == 50 || wp.hum_notch_hz == 60) ? wp.hum_notch_hz : 0;
         g_params.subhop_en        = (wp.subhop_en != 0);
+        g_params.chord_mode       = (wp.chord_mode <= 9) ? wp.chord_mode : 0;
         g_params.gate_open_rms    = wp.gate_open_rms;
         g_params.gate_close_rms   = wp.gate_close_rms;
         g_params.onset_ratio      = wp.onset_ratio;
@@ -287,6 +288,7 @@ static void sdio_host_task(void *arg)
                     .hum_notch_hz     = g_params.hum_notch_hz,
                     .subhop_en        = g_params.subhop_en ? 1 : 0,
                     .active_slot      = g_params.active_slot,
+                    .chord_mode       = g_params.chord_mode,
                     .gate_open_rms    = g_params.gate_open_rms,
                     .gate_close_rms   = g_params.gate_close_rms,
                     .onset_ratio      = g_params.onset_ratio,

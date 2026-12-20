@@ -65,6 +65,7 @@ typedef struct {
     volatile uint8_t         hum_notch_hz;      // 0=Off, 50, 60
     volatile bool            subhop_en;         // 0.5 ms overlapped sub-hop mode
     volatile uint8_t         active_slot;       // 0..7 NVS preset slot
+    volatile uint8_t         chord_mode;        // 0=Off, 1..9 One-Note Chord Generator
     volatile float           gate_open_rms;     // Note-on energy floor (0..1)
     volatile float           gate_close_rms;    // Note-off hysteresis floor (0..1)
     volatile float           onset_ratio;       // Fast/slow RMS ratio for pick retrigger

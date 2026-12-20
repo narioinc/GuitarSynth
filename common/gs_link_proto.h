@@ -69,6 +69,7 @@ typedef struct __attribute__((packed)) {
     uint8_t  hum_notch_hz;     // 0=Off, 50=50Hz, 60=60Hz
     uint8_t  subhop_en;        // 0/1: 0.5 ms overlapped sub-hop mode
     uint8_t  active_slot;      // 0..7 preset slot
+    uint8_t  chord_mode;       // 0=Off, 1=Maj, 2=Min, 3=Pwr5, 4=Sus2, 5=Sus4, 6=Maj7, 7=Min7, 8=Dom7, 9=Diatonic
     float    gate_open_rms;
     float    gate_close_rms;
     float    onset_ratio;

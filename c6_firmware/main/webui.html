@@ -124,7 +124,23 @@
   </div>
 
   <div class="card">
-    <h2>Scale Quantizer &amp; Arpeggiator</h2>
+    <h2>One-Note Chords, Scale &amp; Arpeggiator</h2>
+    <div class="ctrl">
+      <label>One-Note Chord Generator (Feeds Synth &amp; Arp)</label>
+      <select id="pChord" onchange="pushParams()">
+        <option value="0">Off (Single Note)</option>
+        <option value="1">Major Triad (1-3-5)</option>
+        <option value="2">Minor Triad (1-b3-5)</option>
+        <option value="3">Power Chord (1-5-8)</option>
+        <option value="4">Sus2 (1-2-5)</option>
+        <option value="5">Sus4 (1-4-5)</option>
+        <option value="6">Major 7th (1-3-5-7)</option>
+        <option value="7">Minor 7th (1-b3-5-b7)</option>
+        <option value="8">Dominant 7th (1-3-5-b7)</option>
+        <option value="9">Diatonic Smart Triad (In Key)</option>
+      </select>
+    </div>
+    <hr style="border:none;border-top:1px solid var(--border);margin:10px 0">
     <div class="tog"><span>Scale Quantizer Lock</span><input type="checkbox" id="tScale" onchange="pushParams()"></div>
     <div class="row2">
       <div><label style="font-size:.75rem;color:var(--muted)">Root Key</label>
@@ -254,6 +270,7 @@ async function poll(){
       document.getElementById('pVel').value=p.vel_curve;
       document.getElementById('tTimbre').checked=!!p.timbre_cc_en;
       document.getElementById('tSubhop').checked=!!p.subhop_en;
+      document.getElementById('pChord').value=p.chord_mode||0;
       document.getElementById('tScale').checked=!!p.scale_en;
       document.getElementById('pRoot').value=p.scale_root;
       document.getElementById('pScale').value=p.scale_type;
@@ -295,6 +312,7 @@ async function pushParams(){
     vel_curve: +document.getElementById('pVel').value,
     timbre_cc_en: document.getElementById('tTimbre').checked?1:0,
     subhop_en: document.getElementById('tSubhop').checked?1:0,
+    chord_mode: +document.getElementById('pChord').value,
     scale_en: document.getElementById('tScale').checked?1:0,
     scale_root: +document.getElementById('pRoot').value,
     scale_type: +document.getElementById('pScale').value,

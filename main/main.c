@@ -44,6 +44,7 @@ void gs_params_load_preset(gs_play_mode_t mode)
     g_params.arp_div          = 1;        // 1/16 note
     g_params.hum_notch_hz     = 0;
     g_params.subhop_en        = false;
+    g_params.chord_mode       = 0;
 
     if (mode == GS_MODE_EXPRESSIVE) {
         g_params.pitch_bend_range = 2;    // ±2 semitones (matches Surge XT default!)
@@ -89,6 +90,7 @@ bool gs_params_save_slot(uint8_t slot)
         .hum_notch_hz     = g_params.hum_notch_hz,
         .subhop_en        = g_params.subhop_en ? 1 : 0,
         .active_slot      = slot,
+        .chord_mode       = g_params.chord_mode,
         .gate_open_rms    = g_params.gate_open_rms,
         .gate_close_rms   = g_params.gate_close_rms,
         .onset_ratio      = g_params.onset_ratio,
@@ -138,6 +140,7 @@ bool gs_params_load_slot(uint8_t slot)
     g_params.hum_notch_hz     = (wp.hum_notch_hz == 50 || wp.hum_notch_hz == 60) ? wp.hum_notch_hz : 0;
     g_params.subhop_en        = (wp.subhop_en != 0);
     g_params.active_slot      = slot;
+    g_params.chord_mode       = (wp.chord_mode <= 9) ? wp.chord_mode : 0;
     g_params.gate_open_rms    = wp.gate_open_rms;
     g_params.gate_close_rms   = wp.gate_close_rms;
     g_params.onset_ratio      = wp.onset_ratio;

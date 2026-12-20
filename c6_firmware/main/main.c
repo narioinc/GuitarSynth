@@ -379,7 +379,7 @@ static esp_err_t status_get_handler(httpd_req_t *req)
         "\"expr_cc_num\":%u,\"transpose_semis\":%d,\"harmony_semi\":%d,\"vel_curve\":%u,"
         "\"timbre_cc_en\":%u,\"scale_en\":%u,\"scale_root\":%u,\"scale_type\":%u,"
         "\"arp_en\":%u,\"arp_bpm\":%u,\"arp_pattern\":%u,\"arp_octaves\":%u,\"arp_div\":%u,"
-        "\"hum_notch_hz\":%u,\"subhop_en\":%u,\"active_slot\":%u,"
+        "\"hum_notch_hz\":%u,\"subhop_en\":%u,\"chord_mode\":%u,\"active_slot\":%u,"
         "\"gate_open_rms\":%.4f,\"gate_close_rms\":%.4f,"
         "\"onset_ratio\":%.2f,\"clarity_thresh\":%.3f},"
         "\"logs\":\"%s\"}",
@@ -405,7 +405,8 @@ static esp_err_t status_get_handler(httpd_req_t *req)
         (unsigned)s_telem.params.arp_en, (unsigned)s_telem.params.arp_bpm,
         (unsigned)s_telem.params.arp_pattern, (unsigned)s_telem.params.arp_octaves,
         (unsigned)s_telem.params.arp_div, (unsigned)s_telem.params.hum_notch_hz,
-        (unsigned)s_telem.params.subhop_en, (unsigned)s_telem.params.active_slot,
+        (unsigned)s_telem.params.subhop_en, (unsigned)s_telem.params.chord_mode,
+        (unsigned)s_telem.params.active_slot,
         s_telem.params.gate_open_rms, s_telem.params.gate_close_rms,
         s_telem.params.onset_ratio, s_telem.params.clarity_thresh,
         esc_logs);
@@ -458,6 +459,7 @@ static esp_err_t params_post_handler(httpd_req_t *req)
         if (json_get_num(body, "timbre_cc_en", &v))     wp.timbre_cc_en = (uint8_t)v;
         if (json_get_num(body, "scale_en", &v))         wp.scale_en = (uint8_t)v;
         if (json_get_num(body, "scale_root", &v))       wp.scale_root = (uint8_t)v;
+        if (json_get_num(body, "chord_mode", &v))       wp.chord_mode = (uint8_t)v;
         if (json_get_num(body, "scale_type", &v))       wp.scale_type = (uint8_t)v;
         if (json_get_num(body, "arp_en", &v))           wp.arp_en = (uint8_t)v;
         if (json_get_num(body, "arp_bpm", &v))          wp.arp_bpm = (uint8_t)v;
