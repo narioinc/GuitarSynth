@@ -76,25 +76,6 @@ static inline float biquad_step(biquad_t *q, float x)
     return y;
 }
 
-// ============================================================================
-// PIE 128-bit SIMD NSDF Evaluation (8x int16 MACs/cycle via dsps_dotprod_s16)
-// ============================================================================
-static inline float compute_nsdf_single_lag(int base, int W, int tau)
-{
-    int start_lag = base - tau;
-    if (start_lag < 0) return -1.0f;
-
-    int32_t e0   = s_prefix_sq[base + W] - s_prefix_sq[base];
-    int32_t elag = s_prefix_sq[start_lag + W] - s_prefix_sq[start_lag];
-    int32_t denom = e0 + elag;
-    if (denom <= 64) return 0.0f;
-
-    int16_t r_q15 = 0;
-    // W is always a multiple of 8 -> executes hand-written ESP32-P4 PIE SIMD assembly!
-    dsps_dotprod_s16(&s_norm_q15[base], &s_norm_q15[start_lag], &r_q15, W, 0);
-    return (2.0f * ((float)r_q15 * 32768.0f)) / (float)denom;
-}
-
 typedef struct {
     float freq_hz;
     float clarity;
@@ -102,25 +83,44 @@ typedef struct {
     bool  valid;
 } pitch_result_t;
 
-// Evaluates McLeod Pitch Method (MPM) key-maximum picker over [tau_min..tau_max]
-static pitch_result_t run_mpm_scale(int W, int tau_min, int tau_max, float clarity_thresh)
+// ============================================================================
+// Unified PIE 128-bit SIMD NSDF Pitch Estimator (W=144 = 12.0 ms @ 12 kHz)
+// Single coherent window eliminates inter-scale jumping & harmonic warble!
+// ============================================================================
+#define UNIFIED_WIN_12K     144   // 12.0 ms (multiple of 8 for PIE SIMD; 1 full Low-E2 cycle)
+
+static pitch_result_t estimate_pitch_unified(float clarity_thresh, uint8_t *out_scale)
 {
     pitch_result_t res = {0};
-    int base = DECIM_HIST_LEN - W;
-    if (base - tau_max < 0) {
-        tau_max = base;
+    *out_scale = 0;
+
+    // Normalize the active analysis region (W + MAX_LAG = 344 samples = 28.6 ms)
+    // to peak = 2048 so dsps_dotprod_s16(shift=0) uses full 15-bit precision with zero overflow.
+    const int W    = UNIFIED_WIN_12K;
+    const int base = DECIM_HIST_LEN - W;
+    const int start_norm = base - MAX_LAG_12K - 2;
+
+    float max_abs = 1e-6f;
+    for (int i = start_norm; i < DECIM_HIST_LEN; i++) {
+        float a = fabsf(s_decim_hist[i]);
+        if (a > max_abs) max_abs = a;
+    }
+    float gain = 2048.0f / max_abs;
+
+    s_prefix_sq[start_norm] = 0;
+    for (int i = start_norm; i < DECIM_HIST_LEN; i++) {
+        int16_t q = (int16_t)(s_decim_hist[i] * gain);
+        s_norm_q15[i] = q;
+        s_prefix_sq[i + 1] = s_prefix_sq[i] + ((int32_t)q * (int32_t)q);
     }
 
     int32_t e0 = s_prefix_sq[base + W] - s_prefix_sq[base];
     if (e0 <= 128) return res;
 
-    // 1. Compute NSDF(tau) for all lags in [tau_min - 1 .. tau_max + 1]
-    int t_lo = (tau_min > 1) ? (tau_min - 1) : 1;
-    int t_hi = (tau_max + 1 <= base) ? (tau_max + 1) : base;
-
-    for (int tau = t_lo; tau <= t_hi; tau++) {
+    // 1. Compute full-range NSDF(tau) for tau = 7 .. 201 (60 Hz .. 1500 Hz) via PIE 128-bit SIMD
+    for (int tau = MIN_LAG_12K - 1; tau <= MAX_LAG_12K + 1; tau++) {
         int start_lag = base - tau;
-        int32_t elag = s_prefix_sq[start_lag + W] - s_prefix_sq[start_lag];
+        int32_t elag  = s_prefix_sq[start_lag + W] - s_prefix_sq[start_lag];
         int32_t denom = e0 + elag;
         if (denom <= 64) {
             s_nsdf[tau] = 0.0f;
@@ -131,75 +131,84 @@ static pitch_result_t run_mpm_scale(int W, int tau_min, int tau_max, float clari
         s_nsdf[tau] = (2.0f * ((float)r_q15 * 32768.0f)) / (float)denom;
     }
 
-    // 2. MPM Key-Maximum Picking:
-    //    Find the global maximum among positive lobes, then pick the FIRST lobe
-    //    whose peak is >= 0.88 * global_max (prevents subharmonic / octave-down errors).
+    // 2. Collect positive-lobe key maxima across the full guitar range
+    bool  in_pos = false;
+    int   lobe_tau[32];
+    float lobe_val[32];
+    int   num_lobes = 0;
     float global_max = -1.0f;
-    int   best_k_tau = -1;
+    float cur_val = -1.0f;
+    int   cur_tau = -1;
 
-    // Track positive-going zero crossings
-    bool in_pos = false;
-    int  lobe_peaks_tau[16];
-    float lobe_peaks_val[16];
-    int  num_lobes = 0;
-
-    float cur_peak_val = -1.0f;
-    int   cur_peak_tau = -1;
-
-    for (int tau = tau_min; tau <= tau_max; tau++) {
+    for (int tau = MIN_LAG_12K; tau <= MAX_LAG_12K; tau++) {
         float v = s_nsdf[tau];
         if (v > 0.0f) {
             if (!in_pos) {
                 in_pos = true;
-                cur_peak_val = v;
-                cur_peak_tau = tau;
-            } else if (v > cur_peak_val) {
-                cur_peak_val = v;
-                cur_peak_tau = tau;
+                cur_val = v;
+                cur_tau = tau;
+            } else if (v > cur_val) {
+                cur_val = v;
+                cur_tau = tau;
             }
         } else if (in_pos) {
             in_pos = false;
-            if (num_lobes < 16) {
-                lobe_peaks_tau[num_lobes] = cur_peak_tau;
-                lobe_peaks_val[num_lobes] = cur_peak_val;
+            if (num_lobes < 32) {
+                lobe_tau[num_lobes] = cur_tau;
+                lobe_val[num_lobes] = cur_val;
                 num_lobes++;
             }
-            if (cur_peak_val > global_max) {
-                global_max = cur_peak_val;
-            }
+            if (cur_val > global_max) global_max = cur_val;
         }
     }
-    if (in_pos && cur_peak_tau > 0 && num_lobes < 16) {
-        lobe_peaks_tau[num_lobes] = cur_peak_tau;
-        lobe_peaks_val[num_lobes] = cur_peak_val;
+    if (in_pos && cur_tau > 0 && num_lobes < 32) {
+        lobe_tau[num_lobes] = cur_tau;
+        lobe_val[num_lobes] = cur_val;
         num_lobes++;
-        if (cur_peak_val > global_max) {
-            global_max = cur_peak_val;
-        }
+        if (cur_val > global_max) global_max = cur_val;
     }
 
     if (num_lobes == 0 || global_max < clarity_thresh) {
         return res;
     }
 
-    float cutoff = global_max * 0.88f;
-    float chosen_val = 0.0f;
+    // 3. MPM First Key Maximum with strict 0.92 threshold (prevents picking 2nd/3rd harmonic!)
+    float cutoff = global_max * 0.92f;
+    int   best_tau = -1;
+    float best_val = 0.0f;
     for (int i = 0; i < num_lobes; i++) {
-        if (lobe_peaks_val[i] >= cutoff) {
-            best_k_tau = lobe_peaks_tau[i];
-            chosen_val = lobe_peaks_val[i];
+        if (lobe_val[i] >= cutoff) {
+            best_tau = lobe_tau[i];
+            best_val = lobe_val[i];
             break;
         }
     }
+    if (best_tau < MIN_LAG_12K || best_tau > MAX_LAG_12K) return res;
 
-    if (best_k_tau <= t_lo || best_k_tau >= t_hi) {
-        return res;
+    // 4. Subharmonic / True-Fundamental Check:
+    //    If 2*tau or 3*tau is also a strong peak (>= 0.95 * best_val), prefer the true fundamental!
+    for (int mult = 2; mult <= 3; mult++) {
+        int cand = best_tau * mult;
+        if (cand <= MAX_LAG_12K - 2) {
+            float peak_m = s_nsdf[cand];
+            int   peak_t = cand;
+            for (int d = -2; d <= 2; d++) {
+                if (s_nsdf[cand + d] > peak_m) {
+                    peak_m = s_nsdf[cand + d];
+                    peak_t = cand + d;
+                }
+            }
+            if (peak_m >= best_val * 0.95f && peak_m > best_val + 0.015f) {
+                best_tau = peak_t;
+                best_val = peak_m;
+            }
+        }
     }
 
-    // 3. Parabolic interpolation around best_k_tau on hardware FPU (sub-cent accuracy)
-    float ym1 = s_nsdf[best_k_tau - 1];
-    float y0  = s_nsdf[best_k_tau];
-    float yp1 = s_nsdf[best_k_tau + 1];
+    // 5. Parabolic Sub-Sample Interpolation on Hardware FPU
+    float ym1 = s_nsdf[best_tau - 1];
+    float y0  = s_nsdf[best_tau];
+    float yp1 = s_nsdf[best_tau + 1];
     float denom = 2.0f * (2.0f * y0 - ym1 - yp1);
     float delta = 0.0f;
     if (fabsf(denom) > 1e-6f) {
@@ -208,72 +217,13 @@ static pitch_result_t run_mpm_scale(int W, int tau_min, int tau_max, float clari
         if (delta < -0.5f) delta = -0.5f;
     }
 
-    float refined_tau = (float)best_k_tau + delta;
+    float refined_tau = (float)best_tau + delta;
     res.freq_hz  = (float)GS_DECIM_RATE_HZ / refined_tau;
-    res.clarity  = chosen_val;
-    res.best_tau = best_k_tau;
+    res.clarity  = best_val;
+    res.best_tau = best_tau;
     res.valid    = true;
+    *out_scale   = (best_tau < 48) ? 1 : ((best_tau < 96) ? 2 : 3);
     return res;
-}
-
-// ============================================================================
-// Multi-Scale Adaptive Pitch Estimator (Fast -> Mid -> Low with Octave Guard)
-// ============================================================================
-static pitch_result_t estimate_pitch_multiscale(float clarity_thresh, uint8_t *out_scale)
-{
-    // Normalize decimated history to peak = 2048 so dsps_dotprod_s16(shift=0)
-    // uses full 15-bit precision with zero int16 overflow up to W=224!
-    float max_abs = 1e-6f;
-    for (int i = 0; i < DECIM_HIST_LEN; i++) {
-        float a = fabsf(s_decim_hist[i]);
-        if (a > max_abs) max_abs = a;
-    }
-    float gain = 2048.0f / max_abs;
-    s_prefix_sq[0] = 0;
-    for (int i = 0; i < DECIM_HIST_LEN; i++) {
-        int16_t q = (int16_t)(s_decim_hist[i] * gain);
-        s_norm_q15[i] = q;
-        s_prefix_sq[i + 1] = s_prefix_sq[i] + ((int32_t)q * (int32_t)q);
-    }
-
-    // Scale 1 (Ultra-Fast: W=64 = 5.3 ms, 250..1500 Hz -> high strings B3..E6)
-    pitch_result_t r1 = run_mpm_scale(64, 8, 48, clarity_thresh);
-    if (r1.valid) {
-        // Octave-up guard: check if true fundamental is 2*tau (1 octave lower)
-        int dbl_tau = r1.best_tau * 2;
-        float n_dbl = compute_nsdf_single_lag(DECIM_HIST_LEN - 96, 96, dbl_tau);
-        if (n_dbl < r1.clarity * 0.90f) {
-            *out_scale = 1;
-            return r1;
-        }
-    }
-
-    // Scale 2 (Mid: W=128 = 10.6 ms, 125..375 Hz -> mid strings D3..B3)
-    pitch_result_t r2 = run_mpm_scale(128, 32, 96, clarity_thresh);
-    if (r2.valid) {
-        int dbl_tau = r2.best_tau * 2;
-        if (dbl_tau <= MAX_LAG_12K) {
-            float n_dbl = compute_nsdf_single_lag(DECIM_HIST_LEN - 192, 192, dbl_tau);
-            if (n_dbl < r2.clarity * 0.90f) {
-                *out_scale = 2;
-                return r2;
-            }
-        } else {
-            *out_scale = 2;
-            return r2;
-        }
-    }
-
-    // Scale 3 (Low: W=224 = 18.6 ms, 60..190 Hz -> Low E2, Drop-D, 7-string B1)
-    pitch_result_t r3 = run_mpm_scale(224, 62, MAX_LAG_12K, clarity_thresh * 0.96f);
-    if (r3.valid) {
-        *out_scale = 3;
-        return r3;
-    }
-
-    *out_scale = 0;
-    pitch_result_t empty = {0};
-    return empty;
 }
 
 // ============================================================================
@@ -291,7 +241,8 @@ typedef struct {
     float    prev_hp_sample;
     float    onset_peak;
     int      transient_blank_hops; // Pick-scrape blanker (2 ms)
-    int      onset_cooldown_hops;  // Prevents double-triggering on a single pick stroke (18 ms)
+    int      onset_cooldown_hops;  // Prevents double-triggering on a single pick stroke (28 ms)
+    int      attack_window_hops;   // Fast-lock window right after pick attack (25 ms)
     int      stable_count;
     int8_t   candidate_note;
     int      pb_rate_div;
@@ -333,12 +284,13 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
     const float pb_range        = (float)g_params.pitch_bend_range;
     const uint8_t expr_cc       = g_params.expr_cc_num;
 
-    // Track slow RMS & High-Frequency Content (~10 ms) for ultra-fast pick-attack detection
+    // Track slow RMS & High-Frequency Content (~12 ms) for pick-attack detection
     float prev_slow_rms = s_sm.slow_rms;
     float prev_slow_hfc = s_sm.slow_hfc;
-    s_sm.slow_rms = 0.88f * s_sm.slow_rms + 0.12f * hop_rms;
-    s_sm.slow_hfc = 0.85f * s_sm.slow_hfc + 0.15f * hop_hfc;
+    s_sm.slow_rms = 0.90f * s_sm.slow_rms + 0.10f * hop_rms;
+    s_sm.slow_hfc = 0.88f * s_sm.slow_hfc + 0.12f * hop_hfc;
     if (s_sm.onset_cooldown_hops > 0) s_sm.onset_cooldown_hops--;
+    if (s_sm.attack_window_hops > 0)  s_sm.attack_window_hops--;
 
     // 1. Noise Gate / Note Off Check
     if (hop_rms < gate_close) {
@@ -359,16 +311,17 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
         return;
     }
 
-    // 2. Dual-Feature Pick Attack / Onset Detection (< 1 ms):
-    //    Fires on EITHER an amplitude jump OR a high-frequency pick transient (works on fast alternate picking!)
-    bool rms_spike = (hop_rms > prev_slow_rms * onset_ratio) && (hop_rms > prev_slow_rms + 0.008f);
-    bool hfc_spike = (hop_hfc > prev_slow_hfc * 2.3f) && (hop_hfc > 0.004f);
+    // 2. Clean Pick Attack / Onset Detection (< 1 ms):
+    //    Strict enough that decaying sustain / fret buzz NEVER false-retriggers!
+    bool rms_spike = (hop_rms > prev_slow_rms * onset_ratio) && (hop_rms > prev_slow_rms + 0.014f);
+    bool hfc_spike = (hop_hfc > prev_slow_hfc * 3.2f) && (hop_hfc > 0.012f) && (hop_rms > prev_slow_rms * 1.15f);
     bool is_onset  = (s_sm.onset_cooldown_hops == 0) && (hop_rms > gate_open) && (rms_spike || hfc_spike);
 
     if (is_onset) {
         s_sm.onset_peak = hop_peak;
         s_sm.transient_blank_hops = 2;   // Skip 2 ms of broadband pick click
-        s_sm.onset_cooldown_hops  = 18;  // 18 ms debounce (supports up to 55 notes/sec!)
+        s_sm.onset_cooldown_hops  = 28;  // 28 ms debounce (prevents sustain stutter; supports 35 notes/sec!)
+        s_sm.attack_window_hops   = 25;  // 25 ms fast-lock window for crisp chromatic/arpeggio runs
         s_sm.med_fill = 0;
         if (s_sm.note_active) {
             gs_midi_note_off(ch, (uint8_t)s_sm.base_midi_note);
@@ -489,10 +442,25 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
             }
         }
     } else {
-        // GS_MODE_CHROMATIC: Ultra-fast quantized semitone switching for chromatic scales & arpeggios
+        // GS_MODE_CHROMATIC:
+        // - Fast 2-hop lock during attack/hammer-on;
+        // - Rock-steady sustain lock (5 hops + blocks octave/5th harmonic decay jumps!)
+        int diff_semi = (int)nearest - (int)s_sm.base_midi_note;
+        int abs_diff  = (diff_semi < 0) ? -diff_semi : diff_semi;
+        bool is_decaying = (hop_rms <= prev_slow_rms * 1.15f);
+
+        // Block decaying-string harmonic warble (jumping +/-12 or +19 semitones without a new pick)
+        if (is_decaying && (abs_diff == 12 || diff_semi == 19 || diff_semi == 7)) {
+            s_sm.stable_count = 0;
+            return;
+        }
+
         float dist_from_active = fabsf(midi_f - (float)s_sm.base_midi_note);
-        if (nearest != s_sm.base_midi_note && dist_from_active > 0.55f) {
-            if (nearest == s_sm.candidate_note && ++s_sm.stable_count >= 1) {
+        int req_confirm = (s_sm.attack_window_hops > 0) ? 1 : 4;
+        float req_clarity = (s_sm.attack_window_hops > 0) ? (g_params.clarity_thresh - 0.06f) : (g_params.clarity_thresh + 0.04f);
+
+        if (nearest != s_sm.base_midi_note && dist_from_active > 0.60f && pr->clarity >= req_clarity) {
+            if (nearest == s_sm.candidate_note && ++s_sm.stable_count >= req_confirm) {
                 int8_t old_note = s_sm.base_midi_note;
                 s_sm.base_midi_note = nearest;
                 s_sm.stable_count = 0;
@@ -576,12 +544,12 @@ static void dsp_core1_task(void *arg)
             memcpy(s_decim_hist + (DECIM_HIST_LEN - GS_HOP_SAMPLES_12K),
                    decim_new, GS_HOP_SAMPLES_12K * sizeof(float));
 
-            // Stage 2: Only run PIE-SIMD NSDF when signal is above close gate
+            // Stage 2: Only run Unified PIE-SIMD NSDF when signal is above close gate
             pitch_result_t pr = {0};
             uint8_t scale = 0;
             if (hop_rms >= g_params.gate_close_rms) {
-                float ct = s_sm.note_active ? (g_params.clarity_thresh - 0.04f) : g_params.clarity_thresh;
-                pr = estimate_pitch_multiscale(ct, &scale);
+                float ct = (s_sm.attack_window_hops > 0) ? (g_params.clarity_thresh - 0.08f) : g_params.clarity_thresh;
+                pr = estimate_pitch_unified(ct, &scale);
                 g_telem.active_scale = scale;
             }
 
