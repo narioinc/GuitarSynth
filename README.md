@@ -1,3 +1,5 @@
+![GuitarSynth Banner](docs/static/img/banner.svg)
+
 # GuitarSynth — Ultra-Low-Latency Guitar-to-MIDI Synthesizer Controller
 
 [![Documentation](https://img.shields.io/badge/Docs-GitHub%20Pages-38bdf8?style=for-the-badge)](https://narioinc.github.io/GuitarSynth/)

@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" width="1200" height="360" role="img" aria-label="GuitarSynth — Ultra-Low-Latency Guitar-to-MIDI Synthesizer Controller">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#070b14"/>
+      <stop offset="50%" stop-color="#0e172a"/>
+      <stop offset="100%" stop-color="#091322"/>
+    </linearGradient>
+    <radialGradient id="glowCyan" cx="25%" cy="50%" r="45%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowGreen" cx="82%" cy="48%" r="40%">
+      <stop offset="0%" stop-color="#22c55e" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#22c55e" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accentGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="55%" stop-color="#818cf8"/>
+      <stop offset="100%" stop-color="#22c55e"/>
+    </linearGradient>
+    <linearGradient id="waveGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.15"/>
+      <stop offset="40%" stop-color="#38bdf8" stop-opacity="0.95"/>
+      <stop offset="75%" stop-color="#818cf8" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#22c55e" stop-opacity="0.95"/>
+    </linearGradient>
+    <filter id="softGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="4" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="1" stroke-opacity="0.45"/>
+    </pattern>
+  </defs>
+
+  <!-- Background & Subtle Technical Grid -->
+  <rect width="1200" height="360" rx="18" fill="url(#bgGrad)"/>
+  <rect width="1200" height="360" rx="18" fill="url(#grid)"/>
+  <rect width="1200" height="360" rx="18" fill="url(#glowCyan)"/>
+  <rect width="1200" height="360" rx="18" fill="url(#glowGreen)"/>
+  <rect x="1" y="1" width="1198" height="358" rx="17" fill="none" stroke="#243047" stroke-width="2"/>
+
+  <!-- Left Visual: Guitar Strings + Acoustic Waveform -->
+  <g opacity="0.32" stroke="#64748b" stroke-width="1.2">
+    <line x1="34" y1="108" x2="262" y2="108"/>
+    <line x1="34" y1="132" x2="262" y2="132"/>
+    <line x1="34" y1="156" x2="262" y2="156"/>
+    <line x1="34" y1="180" x2="262" y2="180"/>
+    <line x1="34" y1="204" x2="262" y2="204"/>
+    <line x1="34" y1="228" x2="262" y2="228"/>
+  </g>
+  <!-- Fret markers -->
+  <g opacity="0.28" stroke="#94a3b8" stroke-width="1.5">
+    <line x1="80" y1="98" x2="80" y2="238"/>
+    <line x1="136" y1="98" x2="136" y2="238"/>
+    <line x1="192" y1="98" x2="192" y2="238"/>
+    <line x1="248" y1="98" x2="248" y2="238"/>
+  </g>
+  <!-- Plucked String Waveform -->
+  <path d="M 34 168
+           C 54 168, 62 114, 84 114
+           C 106 114, 114 224, 136 224
+           C 158 224, 166 104, 188 104
+           C 210 104, 218 214, 240 214
+           C 254 214, 260 168, 276 168"
+        fill="none" stroke="url(#waveGrad)" stroke-width="4" stroke-linecap="round" filter="url(#softGlow)"/>
+  <circle cx="84" cy="114" r="4.5" fill="#38bdf8"/>
+  <circle cx="188" cy="104" r="4.5" fill="#818cf8"/>
+
+  <!-- Right Visual: Glowing MIDI Piano-Roll & Arpeggio Steps -->
+  <g transform="translate(904, 84)">
+    <!-- Piano-roll frame -->
+    <rect x="0" y="0" width="262" height="192" rx="12" fill="#0b1220" fill-opacity="0.75" stroke="#243047" stroke-width="1.5"/>
+    <!-- Lane guides -->
+    <g stroke="#1e293b" stroke-width="1">
+      <line x1="12" y1="36" x2="250" y2="36"/>
+      <line x1="12" y1="68" x2="250" y2="68"/>
+      <line x1="12" y1="100" x2="250" y2="100"/>
+      <line x1="12" y1="132" x2="250" y2="132"/>
+      <line x1="12" y1="164" x2="250" y2="164"/>
+    </g>
+    <!-- MIDI Note Bars (Arpeggio + Chord) -->
+    <rect x="18"  y="138" width="40" height="18" rx="5" fill="#38bdf8" filter="url(#softGlow)"/>
+    <rect x="66"  y="106" width="40" height="18" rx="5" fill="#60a5fa"/>
+    <rect x="114" y="74"  width="40" height="18" rx="5" fill="#818cf8" filter="url(#softGlow)"/>
+    <rect x="162" y="42"  width="40" height="18" rx="5" fill="#34d399"/>
+    <rect x="210" y="14"  width="36" height="18" rx="5" fill="#22c55e" filter="url(#softGlow)"/>
+    <!-- Sustained chord pad bars -->
+    <rect x="162" y="138" width="84" height="16" rx="5" fill="#38bdf8" fill-opacity="0.35" stroke="#38bdf8" stroke-width="1"/>
+    <rect x="162" y="106" width="84" height="16" rx="5" fill="#818cf8" fill-opacity="0.35" stroke="#818cf8" stroke-width="1"/>
+    <!-- Playhead line -->
+    <line x1="134" y1="8" x2="134" y2="184" stroke="#f59e0b" stroke-width="2" stroke-dasharray="4 3" opacity="0.85"/>
+  </g>
+
+  <!-- Center Title & Branding -->
+  <g text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+    <text x="600" y="148" font-size="68" font-weight="800" letter-spacing="-1.5">
+      <tspan fill="#f8fafc">Guitar</tspan><tspan fill="url(#accentGrad)">Synth</tspan>
+    </text>
+    <text x="600" y="188" font-size="16" font-weight="600" letter-spacing="3.2" fill="#94a3b8">
+      ULTRA-LOW-LATENCY GUITAR-TO-MIDI CONTROLLER
+    </text>
+    <!-- Accent Divider -->
+    <rect x="440" y="208" width="320" height="3" rx="1.5" fill="url(#accentGrad)" opacity="0.9"/>
+  </g>
+
+  <!-- Feature Pills Row -->
+  <g font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="12.5" font-weight="600" text-anchor="middle">
+    <g transform="translate(384, 244)">
+      <rect x="-66" y="-16" width="132" height="30" rx="15" fill="#0f172a" stroke="#38bdf8" stroke-opacity="0.55"/>
+      <text y="4" fill="#e2e8f0">&lt; 4 ms Latency</text>
+    </g>
+    <g transform="translate(528, 244)">
+      <rect x="-66" y="-16" width="132" height="30" rx="15" fill="#0f172a" stroke="#818cf8" stroke-opacity="0.55"/>
+      <text y="4" fill="#e2e8f0">Poly &amp; Chords</text>
+    </g>
+    <g transform="translate(672, 244)">
+      <rect x="-66" y="-16" width="132" height="30" rx="15" fill="#0f172a" stroke="#22c55e" stroke-opacity="0.55"/>
+      <text y="4" fill="#e2e8f0">12-Pattern Arp</text>
+    </g>
+    <g transform="translate(816, 244)">
+      <rect x="-66" y="-16" width="132" height="30" rx="15" fill="#0f172a" stroke="#f59e0b" stroke-opacity="0.55"/>
+      <text y="4" fill="#e2e8f0">Looper &amp; Web UI</text>
+    </g>
+  </g>
+
+  <!-- Subtle bottom status line -->
+  <text x="600" y="314" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#64748b" letter-spacing="1.2">
+    48 kHz USB AUDIO  •  REAL-TIME PITCH &amp; TIMBRE DSP  •  CLASS-COMPLIANT USB MIDI  •  WIRELESS CONTROL PANEL
+  </text>
+</svg>
