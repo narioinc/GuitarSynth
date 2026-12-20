@@ -25,11 +25,13 @@ jobs:
 
       - name: Configure git safe directory & compute build version
         id: ver
+        shell: bash
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           VERSION="v1.0.${GITHUB_RUN_NUMBER}"
+          SHORT_SHA="$(echo "$GITHUB_SHA" | cut -c1-7)"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "Building GuitarSynth Firmware ${VERSION} (commit ${GITHUB_SHA::7})"
+          echo "Building GuitarSynth Firmware ${VERSION} (commit ${SHORT_SHA})"
 
       - name: Build ESP32-P4 Firmware
         run: |
@@ -74,14 +76,16 @@ jobs:
           path: release_assets
 
       - name: Create GitHub Release
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.build-firmware.outputs.version }}
         run: |
+          SHORT_SHA="$(echo "$GITHUB_SHA" | cut -c1-7)"
           cat > release_notes.md << EOF
           ## GuitarSynth Firmware ${VERSION}
 
-          Automated dual-chipset build from commit \`${GITHUB_SHA::7}\` (ESP-IDF v6.1.1).
+          Automated dual-chipset build from commit \`${SHORT_SHA}\` (ESP-IDF v6.1.1).
 
           ### Included Binaries
           | File | Target | Usage |
