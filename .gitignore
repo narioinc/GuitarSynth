@@ -11,3 +11,6 @@ c6_firmware/sdkconfig.old
 *.map
 .vscode/
 .idea/
+docs/node_modules/
+docs/build/
+docs/.docusaurus/
