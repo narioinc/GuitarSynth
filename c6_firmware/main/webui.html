@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>GuitarSynth Pro — ESP32-P4 Low-Latency MIDI</title>
+<title>GuitarSynth — Low-Latency Guitar-to-MIDI</title>
 <style>
   :root{--bg:#0b0f17;--card:#141b29;--border:#243047;--accent:#38bdf8;--green:#22c55e;--amber:#f59e0b;--text:#e2e8f0;--muted:#94a3b8}
   *{box-sizing:border-box;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
@@ -47,10 +47,10 @@
 </head>
 <body>
 <header>
-  <h1>GuitarSynth <span style="color:var(--accent);font-weight:400">Pro ESP32-P4</span></h1>
+  <h1>GuitarSynth <span style="color:var(--accent);font-weight:400">Guitar-to-MIDI</span></h1>
   <div class="badges">
-    <span id="bLink" class="badge">SDIO: --</span>
-    <span id="bNux" class="badge">NUX: --</span>
+    <span id="bLink" class="badge">ENGINE: --</span>
+    <span id="bNux" class="badge">AUDIO: --</span>
     <span id="bMidi" class="badge">MIDI: --</span>
     <span id="bWifi" class="badge">Wi-Fi: --</span>
   </div>
@@ -106,11 +106,11 @@
         </select></div>
       <div><label style="font-size:.75rem;color:var(--muted)">Pitch Bend Range</label>
         <select id="pBend" onchange="pushParams()">
-          <option value="2">±2st (Surge Default)</option><option value="12">±12st</option><option value="24">±24st</option>
+          <option value="2">±2st (Standard)</option><option value="12">±12st</option><option value="24">±24st</option>
         </select></div>
     </div>
     <div class="row2">
-      <div><label style="font-size:.75rem;color:var(--muted)">NUX Input Channel</label>
+      <div><label style="font-size:.75rem;color:var(--muted)">Audio Input Channel</label>
         <select id="pChan" onchange="pushParams()">
           <option value="2">L + R Mix</option><option value="0">Left Only</option><option value="1">Right Only</option>
         </select></div>
@@ -185,9 +185,9 @@
     <div class="ctrl"><label>Gate Close RMS <span id="vGc">0.0025</span></label><input type="range" id="pGc" min="0.001" max="0.030" step="0.0005" oninput="uiVal('vGc',this.value)" onchange="pushParams()"></div>
     <div class="ctrl"><label>Onset Ratio <span id="vOn">1.6</span></label><input type="range" id="pOn" min="1.2" max="3.5" step="0.1" oninput="uiVal('vOn',this.value)" onchange="pushParams()"></div>
     <div class="ctrl"><label>Clarity Threshold <span id="vCl">0.78</span></label><input type="range" id="pCl" min="0.65" max="0.95" step="0.01" oninput="uiVal('vCl',this.value)" onchange="pushParams()"></div>
-    <div style="font-size:.76rem;color:var(--muted);margin:8px 0 4px">8-Slot Preset Bank (Click to Load, Save Active Slot to NVS):</div>
+    <div style="font-size:.76rem;color:var(--muted);margin:8px 0 4px">8-Slot Preset Bank (Click to Load, Save Active Slot):</div>
     <div class="slots" id="slotBtns"></div>
-    <button class="good" style="width:100%" onclick="slotOp(1, activeSlot)">Save Current Rig to Active Slot (NVS)</button>
+    <button class="good" style="width:100%" onclick="slotOp(1, activeSlot)">Save Current Rig to Active Slot</button>
   </div>
 
   <div class="card">
@@ -196,15 +196,15 @@
   </div>
 
   <div class="card">
-    <h2>Wi-Fi &amp; Wireless C6 OTA</h2>
+    <h2>Wi-Fi &amp; Firmware Update</h2>
     <div class="row2">
       <input type="text" id="wSsid" placeholder="Wi-Fi SSID">
       <input type="password" id="wPass" placeholder="Password">
     </div>
-    <div class="btn-row"><button class="action" onclick="saveWifi()">Save Wi-Fi &amp; Reboot C6</button></div>
+    <div class="btn-row"><button class="action" onclick="saveWifi()">Save Wi-Fi &amp; Reboot</button></div>
     <hr style="border:none;border-top:1px solid var(--border);margin:10px 0">
-    <div class="ctrl"><label>ESP32-C6 OTA Firmware (.bin)</label><input type="file" id="otaFile" accept=".bin"></div>
-    <div class="btn-row" style="margin-bottom:0"><button onclick="uploadOta()">Upload C6 OTA</button><span id="otaMsg" style="font-size:.8rem;color:var(--muted);align-self:center"></span></div>
+    <div class="ctrl"><label>Firmware Image (.bin)</label><input type="file" id="otaFile" accept=".bin"></div>
+    <div class="btn-row" style="margin-bottom:0"><button onclick="uploadOta()">Upload Firmware</button><span id="otaMsg" style="font-size:.8rem;color:var(--muted);align-self:center"></span></div>
   </div>
 </div>
 
@@ -231,9 +231,9 @@ async function poll(){
     const r=await fetch('/api/status');
     const d=await r.json();
     const setB=(id,txt,ok)=>{const e=document.getElementById(id);e.textContent=txt;e.className='badge '+(ok?'ok':'warn');};
-    setB('bLink','SDIO: '+(d.sdio_ok?'ONLINE':'WAIT'),d.sdio_ok);
-    setB('bNux','NUX: '+(d.nux_streaming?'48kHz RUN':'WAIT'),d.nux_streaming);
-    setB('bMidi','MIDI: '+(d.midi_mounted?'MOUNTED':'WAIT'),d.midi_mounted);
+    setB('bLink','ENGINE: '+(d.sdio_ok?'ONLINE':'WAIT'),d.sdio_ok);
+    setB('bNux','AUDIO: '+(d.nux_streaming?'48kHz RUN':'WAIT'),d.nux_streaming);
+    setB('bMidi','MIDI: '+(d.midi_mounted?'READY':'WAIT'),d.midi_mounted);
     setB('bWifi',d.wifi_mode+': '+d.ip,d.wifi_mode==='STA');
 
     if(d.params.mode===2 && d.poly_notes && d.poly_notes.length>0){
@@ -333,7 +333,7 @@ async function saveWifi(){
   const ssid=document.getElementById('wSsid').value, pass=document.getElementById('wPass').value;
   if(!ssid) return alert('Enter SSID');
   await fetch('/api/wifi',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ssid,pass})});
-  alert('Wi-Fi saved! ESP32-C6 is rebooting...');
+  alert('Wi-Fi saved! Device is rebooting...');
 }
 async function uploadOta(){
   const f=document.getElementById('otaFile').files[0];
@@ -341,7 +341,7 @@ async function uploadOta(){
   const m=document.getElementById('otaMsg');
   m.textContent='Uploading '+f.size+' bytes...';
   const r=await fetch('/api/ota/c6',{method:'POST',body:f});
-  m.textContent=r.ok?'OTA OK! Rebooting...':'OTA failed ('+r.status+')';
+  m.textContent=r.ok?'Update OK! Rebooting...':'Update failed ('+r.status+')';
 }
 renderSlots();
 setInterval(poll,150);
