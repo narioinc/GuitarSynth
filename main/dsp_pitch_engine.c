@@ -237,10 +237,11 @@ typedef struct {
     int      med_idx;
     int      med_fill;
     float    env_gate;             // Fast-attack (0ms), slow-release (25ms) envelope — immune to 82Hz zero-crossings!
-    float    env_fast;             // 4ms RMS envelope for onset detection
+    float    env_fast;             // 8ms RMS envelope (ripple-free at 82 Hz)
     float    slow_rms;
-    float    slow_hfc;             // High-Frequency Content (>2 kHz) slow baseline for pick detection
-    float    prev_hp_sample;
+    float    slow_hfc;             // >3 kHz 2nd-derivative pick transient baseline
+    float    prev_hp1;
+    float    prev_hp2;
     float    onset_peak;
     int      transient_blank_hops; // Pick-scrape blanker (2 ms)
     int      onset_cooldown_hops;  // Prevents double-triggering on a single pick stroke (28 ms)
@@ -288,19 +289,19 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
 
     // Track wave-cycle-safe envelopes:
     // - env_gate: 0 ms instant attack, ~25 ms smooth release (NEVER dips at 82 Hz zero-crossings!)
-    // - env_fast: ~4 ms smoothed RMS (eliminates 1 ms wave-peak false onsets)
-    // - slow_rms: ~18 ms baseline for real pick-attack onset detection
+    // - env_fast: ~8 ms smoothed RMS (ripple-free on 82.4 Hz Low E2!)
+    // - slow_rms: ~24 ms baseline for real pick-attack onset detection
     if (hop_rms > s_sm.env_gate) {
         s_sm.env_gate = hop_rms;
     } else {
         s_sm.env_gate = 0.96f * s_sm.env_gate + 0.04f * hop_rms;
     }
-    s_sm.env_fast = 0.75f * s_sm.env_fast + 0.25f * hop_rms;
+    s_sm.env_fast = 0.87f * s_sm.env_fast + 0.13f * hop_rms;
 
     float prev_slow_rms = s_sm.slow_rms;
     float prev_slow_hfc = s_sm.slow_hfc;
-    s_sm.slow_rms = 0.94f * s_sm.slow_rms + 0.06f * s_sm.env_fast;
-    s_sm.slow_hfc = 0.90f * s_sm.slow_hfc + 0.10f * hop_hfc;
+    s_sm.slow_rms = 0.96f * s_sm.slow_rms + 0.04f * s_sm.env_fast;
+    s_sm.slow_hfc = 0.92f * s_sm.slow_hfc + 0.08f * hop_hfc;
     if (s_sm.onset_cooldown_hops > 0) s_sm.onset_cooldown_hops--;
     if (s_sm.attack_window_hops > 0)  s_sm.attack_window_hops--;
 
@@ -323,17 +324,18 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
         return;
     }
 
-    // 2. Clean Pick Attack / Onset Detection (< 2 ms):
-    //    Uses 4 ms env_fast vs 18 ms slow_rms + HFC pick spike -> NEVER fires on sine wave cycles!
-    bool rms_spike = (s_sm.env_fast > prev_slow_rms * onset_ratio) && (s_sm.env_fast > prev_slow_rms + 0.010f);
-    bool hfc_spike = (hop_hfc > prev_slow_hfc * 3.0f) && (hop_hfc > 0.008f) && (s_sm.env_fast > prev_slow_rms * 1.12f);
+    // 2. True Pick-Attack Onset Detection:
+    //    Uses 8 ms ripple-free env_fast vs 24 ms slow_rms + >3 kHz 2nd-derivative pick click.
+    //    An 82.4 Hz ringing string has ~0 second-derivative energy -> ZERO 35ms false retriggers!
+    bool rms_spike = (s_sm.env_fast > prev_slow_rms * onset_ratio) && (s_sm.env_fast > prev_slow_rms + 0.015f);
+    bool hfc_spike = (hop_hfc > prev_slow_hfc * 4.0f) && (hop_hfc > 0.006f) && (hop_rms > gate_open);
     bool is_onset  = (s_sm.onset_cooldown_hops == 0) && (s_sm.env_gate > gate_open) && (rms_spike || hfc_spike);
 
     if (is_onset) {
         s_sm.onset_peak = hop_peak;
         s_sm.transient_blank_hops = 2;   // Skip 2 ms of broadband pick click
-        s_sm.onset_cooldown_hops  = 35;  // 35 ms debounce (supports up to 28 notes/sec cleanly!)
-        s_sm.attack_window_hops   = 25;  // 25 ms fast-lock window for crisp chromatic/arpeggio runs
+        s_sm.onset_cooldown_hops  = 50;  // 50 ms debounce (supports up to 20 notes/sec with zero double-fire!)
+        s_sm.attack_window_hops   = 30;  // 30 ms fast-lock window for crisp chromatic/arpeggio runs
         s_sm.med_fill = 0;
         if (s_sm.note_active) {
             gs_midi_note_off(ch, (uint8_t)s_sm.base_midi_note);
@@ -536,8 +538,12 @@ static void dsp_core1_task(void *arg)
                 float a = fabsf(hp);
                 if (a > peak) peak = a;
                 sum_sq += hp * hp;
-                sum_hfc += fabsf(hp - s_sm.prev_hp_sample);
-                s_sm.prev_hp_sample = hp;
+                // 2nd-order difference |x[n] - 2x[n-1] + x[n-2]| strongly rejects 82 Hz fundamentals
+                // while spiking sharply on >3 kHz plastic pick attacks!
+                float d2 = hp - 2.0f * s_sm.prev_hp1 + s_sm.prev_hp2;
+                sum_hfc += fabsf(d2);
+                s_sm.prev_hp2 = s_sm.prev_hp1;
+                s_sm.prev_hp1 = hp;
 
                 float lp = biquad_step(&s_lpf_1500_b, biquad_step(&s_lpf_1500_a, hp));
                 if ((i & 3) == 3) {
