@@ -29,18 +29,18 @@ void gs_params_load_preset(gs_play_mode_t mode)
     if (mode == GS_MODE_EXPRESSIVE) {
         g_params.pitch_bend_range = 12;   // ±12 semitones for wide bends & slides
         g_params.expr_cc_num      = 74;   // CC#74 Filter/Brightness envelope
-        g_params.gate_open_rms    = 0.012f;
-        g_params.gate_close_rms   = 0.005f;
-        g_params.onset_ratio      = 2.2f;
-        g_params.clarity_thresh   = 0.80f;
+        g_params.gate_open_rms    = 0.008f;
+        g_params.gate_close_rms   = 0.003f;
+        g_params.onset_ratio      = 2.0f;
+        g_params.clarity_thresh   = 0.78f;
     } else {
         // GS_MODE_CHROMATIC (tight quantized synths / arps / basslines)
         g_params.pitch_bend_range = 2;
         g_params.expr_cc_num      = 0;    // Clean quantized notes only
-        g_params.gate_open_rms    = 0.015f;
-        g_params.gate_close_rms   = 0.006f;
-        g_params.onset_ratio      = 2.0f;
-        g_params.clarity_thresh   = 0.83f;
+        g_params.gate_open_rms    = 0.010f;
+        g_params.gate_close_rms   = 0.004f;
+        g_params.onset_ratio      = 1.9f;
+        g_params.clarity_thresh   = 0.80f;
     }
 }
 
