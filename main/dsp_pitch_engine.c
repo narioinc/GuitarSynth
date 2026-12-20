@@ -84,21 +84,19 @@ typedef struct {
 } pitch_result_t;
 
 // ============================================================================
-// Unified PIE 128-bit SIMD NSDF Pitch Estimator (W=144 = 12.0 ms @ 12 kHz)
-// Single coherent window eliminates inter-scale jumping & harmonic warble!
+// Ultra-Low-Latency Lag-Matched PIE 128-bit SIMD NSDF (4ms / 8ms / 12ms)
+// High notes (250-1500 Hz) use a 4.0 ms window; mid use 8.0 ms; low use 12.0 ms,
+// all evaluated into ONE coherent NSDF curve picked by MPM First Key Maximum!
 // ============================================================================
-#define UNIFIED_WIN_12K     144   // 12.0 ms (multiple of 8 for PIE SIMD; 1 full Low-E2 cycle)
-
 static pitch_result_t estimate_pitch_unified(float clarity_thresh, uint8_t *out_scale)
 {
     pitch_result_t res = {0};
     *out_scale = 0;
 
-    // Normalize the active analysis region (W + MAX_LAG = 344 samples = 28.6 ms)
-    // to peak = 2048 so dsps_dotprod_s16(shift=0) uses full 15-bit precision with zero overflow.
-    const int W    = UNIFIED_WIN_12K;
-    const int base = DECIM_HIST_LEN - W;
-    const int start_norm = base - MAX_LAG_12K - 2;
+    // Normalize the active analysis region (144 + 200 = 344 samples) to peak = 2048
+    // so dsps_dotprod_s16(shift=0) uses full 15-bit precision with zero int16 overflow.
+    const int max_W      = 144;
+    const int start_norm = DECIM_HIST_LEN - max_W - MAX_LAG_12K - 2;
 
     float max_abs = 1e-6f;
     for (int i = start_norm; i < DECIM_HIST_LEN; i++) {
@@ -114,12 +112,15 @@ static pitch_result_t estimate_pitch_unified(float clarity_thresh, uint8_t *out_
         s_prefix_sq[i + 1] = s_prefix_sq[i] + ((int32_t)q * (int32_t)q);
     }
 
-    int32_t e0 = s_prefix_sq[base + W] - s_prefix_sq[base];
-    if (e0 <= 128) return res;
-
-    // 1. Compute full-range NSDF(tau) for tau = 7 .. 201 (60 Hz .. 1500 Hz) via PIE 128-bit SIMD
+    // 1. Compute unified NSDF(tau) with lag-matched windows (all multiples of 8 for PIE SIMD):
+    //    tau 7..48   (250..1500 Hz) -> W = 48  (4.0 ms window -> instant high-string lock!)
+    //    tau 49..96  (125..245 Hz)  -> W = 96  (8.0 ms window)
+    //    tau 97..201 (60..124 Hz)   -> W = 144 (12.0 ms window)
     for (int tau = MIN_LAG_12K - 1; tau <= MAX_LAG_12K + 1; tau++) {
+        int W = (tau <= 48) ? 48 : ((tau <= 96) ? 96 : 144);
+        int base      = DECIM_HIST_LEN - W;
         int start_lag = base - tau;
+        int32_t e0    = s_prefix_sq[base + W] - s_prefix_sq[base];
         int32_t elag  = s_prefix_sq[start_lag + W] - s_prefix_sq[start_lag];
         int32_t denom = e0 + elag;
         if (denom <= 64) {
@@ -315,9 +316,9 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
 
     if (is_onset) {
         s_sm.onset_peak = hop_peak;
-        s_sm.transient_blank_hops = 2;   // Skip 2 ms of broadband pick click
-        s_sm.onset_cooldown_hops  = 50;  // 50 ms debounce (supports up to 20 notes/sec with zero double-fire!)
-        s_sm.attack_window_hops   = 30;  // 30 ms fast-lock window for crisp chromatic/arpeggio runs
+        s_sm.transient_blank_hops = 1;   // Only 1 ms pick-click blank (minimum latency!)
+        s_sm.onset_cooldown_hops  = 45;  // 45 ms debounce (supports up to 22 notes/sec cleanly!)
+        s_sm.attack_window_hops   = 25;  // 25 ms fast-lock window
         s_sm.med_fill = 0;
         if (s_sm.note_active) {
             gs_midi_note_off(ch, (uint8_t)s_sm.base_midi_note);
@@ -341,11 +342,11 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
 
     float raw_midi_f = hz_to_midi_float(pr->freq_hz);
 
-    // Median-of-3 pitch filter: eliminates single-hop octave/harmonic warble
+    // Median-of-3 pitch filter used ONLY during sustain (zero added latency on Note On!)
     s_sm.med_hist[s_sm.med_idx] = raw_midi_f;
     s_sm.med_idx = (s_sm.med_idx + 1) % 3;
     if (s_sm.med_fill < 3) s_sm.med_fill++;
-    float midi_f = (s_sm.med_fill == 3)
+    float midi_f = (s_sm.note_active && s_sm.med_fill == 3)
         ? median3(s_sm.med_hist[0], s_sm.med_hist[1], s_sm.med_hist[2])
         : raw_midi_f;
 
@@ -356,12 +357,13 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
     g_telem.clarity      = pr->clarity;
     g_telem.cents_offset = (midi_f - (float)nearest) * 100.0f;
 
-    // 3. Note On Trigger (uses wave-cycle-safe env_gate!)
+    // 3. Zero-Wait Note On Trigger:
+    //    High clarity (>= 0.88) fires IMMEDIATELY on the very first hop (0 ms wait!);
+    //    moderate clarity confirms on 1 extra hop (1 ms).
     if (!s_sm.note_active) {
         if (s_sm.env_gate < gate_open) return;
 
-        // Require 2 consecutive matching hops (1 ms) to prevent any transient misfire
-        if (nearest == s_sm.candidate_note && ++s_sm.stable_count >= 1) {
+        if (pr->clarity >= 0.88f || (nearest == s_sm.candidate_note && ++s_sm.stable_count >= 1)) {
             uint8_t vel = rms_to_velocity(s_sm.onset_peak > hop_peak ? s_sm.onset_peak : hop_peak);
             s_sm.base_midi_note = nearest;
             s_sm.smoothed_midi  = (float)nearest;
@@ -452,8 +454,8 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
         }
 
         float dist_from_active = fabsf(midi_f - (float)s_sm.base_midi_note);
-        int req_confirm = (s_sm.attack_window_hops > 0) ? 1 : 4;
-        float req_clarity = (s_sm.attack_window_hops > 0) ? (g_params.clarity_thresh - 0.06f) : (g_params.clarity_thresh + 0.04f);
+        int req_confirm = (s_sm.attack_window_hops > 0) ? 1 : 2;
+        float req_clarity = (s_sm.attack_window_hops > 0) ? (g_params.clarity_thresh - 0.06f) : (g_params.clarity_thresh + 0.02f);
 
         if (nearest != s_sm.base_midi_note && dist_from_active > 0.60f && pr->clarity >= req_clarity) {
             if (nearest == s_sm.candidate_note && ++s_sm.stable_count >= req_confirm) {
