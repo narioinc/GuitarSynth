@@ -161,26 +161,12 @@ static void telemetry_cli_task(void *arg)
             switch (ch) {
                 case 'e':
                 case 'E':
-                    esp_err_t nvs_err = nvs_flash_init();
-    if (nvs_err == ESP_ERR_NVS_NO_FREE_PAGES || nvs_err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        ESP_ERROR_CHECK(nvs_flash_init());
-    }
-
-    gs_params_load_preset(GS_MODE_CHROMATIC);
-    gs_params_load_nvs(); // Restore user's saved settings if present in NVS flash
-                    ESP_LOGI(TAG, ">>> Preset: EXPRESSIVE (Pitch Bend +/-12st, Vibrato, CC#74)");
+                    gs_params_load_preset(GS_MODE_EXPRESSIVE);
+                    ESP_LOGI(TAG, ">>> Preset: EXPRESSIVE (Pitch Bend +/-2st, Vibrato)");
                     break;
                 case 'c':
                 case 'C':
-                    esp_err_t nvs_err = nvs_flash_init();
-    if (nvs_err == ESP_ERR_NVS_NO_FREE_PAGES || nvs_err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        ESP_ERROR_CHECK(nvs_flash_init());
-    }
-
-    gs_params_load_preset(GS_MODE_CHROMATIC);
-    gs_params_load_nvs(); // Restore user's saved settings if present in NVS flash
+                    gs_params_load_preset(GS_MODE_CHROMATIC);
                     ESP_LOGI(TAG, ">>> Preset: CHROMATIC (Quantized Semitones)");
                     break;
                 case 'p':
