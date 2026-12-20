@@ -287,8 +287,11 @@ typedef struct {
     int      med_idx;
     int      med_fill;
     float    slow_rms;
+    float    slow_hfc;             // High-Frequency Content (>2 kHz) slow baseline for pick detection
+    float    prev_hp_sample;
     float    onset_peak;
-    int      transient_blank_hops; // Pick-scrape blanker (~3 ms)
+    int      transient_blank_hops; // Pick-scrape blanker (2 ms)
+    int      onset_cooldown_hops;  // Prevents double-triggering on a single pick stroke (18 ms)
     int      stable_count;
     int8_t   candidate_note;
     int      pb_rate_div;
@@ -320,7 +323,7 @@ static inline float hz_to_midi_float(float hz)
     return 69.0f + 12.0f * log2f(hz / 440.0f);
 }
 
-static void update_midi_state_machine(float hop_rms, float hop_peak, const pitch_result_t *pr)
+static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_hfc, const pitch_result_t *pr)
 {
     const gs_play_mode_t mode   = g_params.mode;
     const uint8_t ch            = g_params.midi_channel;
@@ -330,9 +333,12 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, const pitch
     const float pb_range        = (float)g_params.pitch_bend_range;
     const uint8_t expr_cc       = g_params.expr_cc_num;
 
-    // Track slow envelope (~12 ms) for pick-attack onset detection
-    float prev_slow = s_sm.slow_rms;
-    s_sm.slow_rms = 0.90f * s_sm.slow_rms + 0.10f * hop_rms;
+    // Track slow RMS & High-Frequency Content (~10 ms) for ultra-fast pick-attack detection
+    float prev_slow_rms = s_sm.slow_rms;
+    float prev_slow_hfc = s_sm.slow_hfc;
+    s_sm.slow_rms = 0.88f * s_sm.slow_rms + 0.12f * hop_rms;
+    s_sm.slow_hfc = 0.85f * s_sm.slow_hfc + 0.15f * hop_hfc;
+    if (s_sm.onset_cooldown_hops > 0) s_sm.onset_cooldown_hops--;
 
     // 1. Noise Gate / Note Off Check
     if (hop_rms < gate_close) {
@@ -353,14 +359,18 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, const pitch
         return;
     }
 
-    // 2. Pick Attack / Onset Detection (< 1 ms)
-    bool is_onset = (hop_rms > gate_open) && (hop_rms > prev_slow * onset_ratio) && (hop_rms > prev_slow + 0.012f);
+    // 2. Dual-Feature Pick Attack / Onset Detection (< 1 ms):
+    //    Fires on EITHER an amplitude jump OR a high-frequency pick transient (works on fast alternate picking!)
+    bool rms_spike = (hop_rms > prev_slow_rms * onset_ratio) && (hop_rms > prev_slow_rms + 0.008f);
+    bool hfc_spike = (hop_hfc > prev_slow_hfc * 2.3f) && (hop_hfc > 0.004f);
+    bool is_onset  = (s_sm.onset_cooldown_hops == 0) && (hop_rms > gate_open) && (rms_spike || hfc_spike);
+
     if (is_onset) {
         s_sm.onset_peak = hop_peak;
-        s_sm.transient_blank_hops = 3; // Skip 3 ms of broadband pick click
+        s_sm.transient_blank_hops = 2;   // Skip 2 ms of broadband pick click
+        s_sm.onset_cooldown_hops  = 18;  // 18 ms debounce (supports up to 55 notes/sec!)
         s_sm.med_fill = 0;
         if (s_sm.note_active) {
-            // Re-pluck! Prepare clean retrigger on next stable pitch lock
             gs_midi_note_off(ch, (uint8_t)s_sm.base_midi_note);
             s_sm.note_active = false;
             s_sm.base_midi_note = -1;
@@ -479,15 +489,15 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, const pitch
             }
         }
     } else {
-        // GS_MODE_CHROMATIC: Hysteresis-quantized semitone switching (hammer-ons/pull-offs/slides)
+        // GS_MODE_CHROMATIC: Ultra-fast quantized semitone switching for chromatic scales & arpeggios
         float dist_from_active = fabsf(midi_f - (float)s_sm.base_midi_note);
-        if (nearest != s_sm.base_midi_note && dist_from_active > 0.65f) {
-            if (nearest == s_sm.candidate_note && ++s_sm.stable_count >= 2) {
+        if (nearest != s_sm.base_midi_note && dist_from_active > 0.55f) {
+            if (nearest == s_sm.candidate_note && ++s_sm.stable_count >= 1) {
                 int8_t old_note = s_sm.base_midi_note;
                 s_sm.base_midi_note = nearest;
                 s_sm.stable_count = 0;
                 // Legato overlap: Note On new before Note Off old
-                gs_midi_note_on(ch, (uint8_t)nearest, g_telem.last_velocity);
+                gs_midi_note_on(ch, (uint8_t)nearest, rms_to_velocity(hop_peak));
                 gs_midi_note_off(ch, (uint8_t)old_note);
                 g_telem.active_note = nearest;
             } else {
@@ -534,8 +544,9 @@ static void dsp_core1_task(void *arg)
 
             gs_audio_rb_pop(&g_audio_rb, s_hop_48k, GS_HOP_SAMPLES_48K);
 
-            // Stage 1: 48 kHz DC/Hum HPF + RMS/Peak + 4th-order min-phase LPF + 4x Decimation
+            // Stage 1: 48 kHz DC/Hum HPF + RMS/Peak + HFC pick transient + 4th-order LPF + 4x Decimation
             float sum_sq = 0.0f;
+            float sum_hfc = 0.0f;
             float peak = 0.0f;
             float decim_new[GS_HOP_SAMPLES_12K];
 
@@ -545,6 +556,8 @@ static void dsp_core1_task(void *arg)
                 float a = fabsf(hp);
                 if (a > peak) peak = a;
                 sum_sq += hp * hp;
+                sum_hfc += fabsf(hp - s_sm.prev_hp_sample);
+                s_sm.prev_hp_sample = hp;
 
                 float lp = biquad_step(&s_lpf_1500_b, biquad_step(&s_lpf_1500_a, hp));
                 if ((i & 3) == 3) {
@@ -553,6 +566,7 @@ static void dsp_core1_task(void *arg)
             }
 
             float hop_rms = sqrtf(sum_sq * (1.0f / (float)GS_HOP_SAMPLES_48K));
+            float hop_hfc = sum_hfc * (1.0f / (float)GS_HOP_SAMPLES_48K);
             g_telem.rms  = hop_rms;
             g_telem.peak = peak;
 
@@ -562,16 +576,17 @@ static void dsp_core1_task(void *arg)
             memcpy(s_decim_hist + (DECIM_HIST_LEN - GS_HOP_SAMPLES_12K),
                    decim_new, GS_HOP_SAMPLES_12K * sizeof(float));
 
-            // Stage 2: Only run PIE-SIMD NSDF when signal is above close gate (saves power on silence)
+            // Stage 2: Only run PIE-SIMD NSDF when signal is above close gate
             pitch_result_t pr = {0};
             uint8_t scale = 0;
             if (hop_rms >= g_params.gate_close_rms) {
-                pr = estimate_pitch_multiscale(g_params.clarity_thresh, &scale);
+                float ct = s_sm.note_active ? (g_params.clarity_thresh - 0.04f) : g_params.clarity_thresh;
+                pr = estimate_pitch_multiscale(ct, &scale);
                 g_telem.active_scale = scale;
             }
 
             // Stage 3: Update Guitar-Aware MIDI State Machine & Emit MIDI Events
-            update_midi_state_machine(hop_rms, peak, &pr);
+            update_midi_state_machine(hop_rms, peak, hop_hfc, &pr);
 
             // Cycle Profiling @ 400 MHz
             uint32_t cyc = esp_cpu_get_cycle_count() - cyc_start;

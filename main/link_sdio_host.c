@@ -1,0 +1,261 @@
+#include "link_sdio_host.h"
+#include "gs_config.h"
+#include "gs_link_proto.h"
+
+#include <string.h>
+#include <stdatomic.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+#include "driver/gpio.h"
+#include "driver/sdmmc_host.h"
+#include "sdmmc_cmd.h"
+#include "esp_serial_slave_link/essl_sdio.h"
+#include "esp_attr.h"
+#include "esp_log.h"
+
+static const char *TAG = "gs_sdio_p4";
+
+extern void gs_trigger_test_arpeggio(void);
+
+static essl_handle_t     s_essl = NULL;
+static sdmmc_card_t      s_card;
+static SemaphoreHandle_t s_mux = NULL;
+static atomic_bool       s_ready = false;
+static bool              s_slot_inited = false;
+
+static void reset_c6_coprocessor(void)
+{
+    gpio_config_t io = {
+        .pin_bit_mask = (1ULL << GS_PIN_C6_RESET),
+        .mode         = GPIO_MODE_OUTPUT,
+        .pull_up_en   = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type    = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&io);
+    gpio_set_level(GS_PIN_C6_RESET, 0);
+    vTaskDelay(pdMS_TO_TICKS(50));
+    gpio_set_level(GS_PIN_C6_RESET, 1);
+    vTaskDelay(pdMS_TO_TICKS(300));
+}
+
+static bool init_sdio_bus(void)
+{
+    sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+    host.slot         = SDMMC_HOST_SLOT_1;
+    host.flags        = SDMMC_HOST_FLAG_4BIT | SDMMC_HOST_FLAG_ALLOC_ALIGNED_BUF;
+    host.max_freq_khz = SDMMC_FREQ_DEFAULT; // 20 MHz 4-bit SDIO
+
+    if (!s_slot_inited) {
+        sdmmc_slot_config_t slot_cfg = SDMMC_SLOT_CONFIG_DEFAULT();
+        slot_cfg.flags = SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+        slot_cfg.width = 4;
+        slot_cfg.clk   = GS_PIN_SDIO_CLK;
+        slot_cfg.cmd   = GS_PIN_SDIO_CMD;
+        slot_cfg.d0    = GS_PIN_SDIO_D0;
+        slot_cfg.d1    = GS_PIN_SDIO_D1;
+        slot_cfg.d2    = GS_PIN_SDIO_D2;
+        slot_cfg.d3    = GS_PIN_SDIO_D3;
+
+        esp_err_t h_err = sdmmc_host_init();
+        if (h_err != ESP_OK && h_err != ESP_ERR_INVALID_STATE) return false;
+        esp_err_t s_err = sdmmc_host_init_slot(host.slot, &slot_cfg);
+        if (s_err != ESP_OK && s_err != ESP_ERR_INVALID_STATE) return false;
+        s_slot_inited = true;
+    }
+
+    if (sdmmc_card_init(&host, &s_card) != ESP_OK) {
+        return false;
+    }
+
+    if (s_essl) {
+        essl_sdio_deinit_dev(s_essl);
+        s_essl = NULL;
+    }
+    essl_sdio_config_t essl_cfg = {
+        .card             = &s_card,
+        .recv_buffer_size = GS_SDIO_BUF_SIZE,
+    };
+    if (essl_sdio_init_dev(&s_essl, &essl_cfg) != ESP_OK) return false;
+    if (essl_init(s_essl, 1000) != ESP_OK) {
+        essl_sdio_deinit_dev(s_essl);
+        s_essl = NULL;
+        return false;
+    }
+    return true;
+}
+
+static bool send_sdio_frame(gs_msg_type_t type, const void *payload, uint16_t len)
+{
+    if (!atomic_load_explicit(&s_ready, memory_order_acquire) || !s_essl) return false;
+    if (sizeof(gs_frame_hdr_t) + len > GS_SDIO_BUF_SIZE) return false;
+
+    static DMA_ATTR __attribute__((aligned(64))) uint8_t tx_buf[GS_SDIO_BUF_SIZE];
+    if (xSemaphoreTake(s_mux, pdMS_TO_TICKS(20)) != pdTRUE) return false;
+
+    gs_frame_hdr_t *hdr = (gs_frame_hdr_t *)tx_buf;
+    hdr->magic0   = GS_PROTO_MAGIC0;
+    hdr->magic1   = GS_PROTO_MAGIC1;
+    hdr->type     = (uint8_t)type;
+    hdr->reserved = 0;
+    hdr->len      = len;
+    if (payload && len > 0) {
+        memcpy(tx_buf + sizeof(gs_frame_hdr_t), payload, len);
+    }
+
+    esp_err_t err = essl_send_packet(s_essl, tx_buf, sizeof(gs_frame_hdr_t) + len, 20);
+    xSemaphoreGive(s_mux);
+    return (err == ESP_OK);
+}
+
+static void handle_rx_frame(const uint8_t *buf, size_t len)
+{
+    if (len < sizeof(gs_frame_hdr_t)) return;
+    const gs_frame_hdr_t *hdr = (const gs_frame_hdr_t *)buf;
+    if (hdr->magic0 != GS_PROTO_MAGIC0 || hdr->magic1 != GS_PROTO_MAGIC1) return;
+    if (sizeof(gs_frame_hdr_t) + hdr->len > len) return;
+
+    const uint8_t *pl = buf + sizeof(gs_frame_hdr_t);
+
+    if (hdr->type == GS_MSG_SET_PARAMS && hdr->len == sizeof(gs_wire_params_t)) {
+        gs_wire_params_t wp;
+        memcpy(&wp, pl, sizeof(wp));
+        g_params.mode             = (wp.mode == 1) ? GS_MODE_CHROMATIC : GS_MODE_EXPRESSIVE;
+        g_params.input_chan       = (wp.input_chan <= 2) ? (gs_input_chan_t)wp.input_chan : GS_CHAN_MIX;
+        g_params.midi_channel     = wp.midi_channel & 0x0F;
+        g_params.pitch_bend_range = (wp.pitch_bend_range >= 1 && wp.pitch_bend_range <= 24) ? wp.pitch_bend_range : 2;
+        g_params.expr_cc_num      = wp.expr_cc_num;
+        g_params.gate_open_rms    = wp.gate_open_rms;
+        g_params.gate_close_rms   = wp.gate_close_rms;
+        g_params.onset_ratio      = wp.onset_ratio;
+        g_params.clarity_thresh   = wp.clarity_thresh;
+        ESP_LOGI(TAG, "WebUI updated params: mode=%u ch=%u bend=%u gate=%.3f/%.3f cl=%.2f",
+                 wp.mode, wp.input_chan, wp.pitch_bend_range,
+                 wp.gate_open_rms, wp.gate_close_rms, wp.clarity_thresh);
+        gs_sdio_send_log("[P4] Parameters updated from Web UI");
+    } else if (hdr->type == GS_MSG_CMD && hdr->len >= 1) {
+        switch (pl[0]) {
+            case GS_CMD_PRESET_EXPR:
+                gs_params_load_preset(GS_MODE_EXPRESSIVE);
+                gs_sdio_send_log("[P4] Preset -> EXPRESSIVE (+/-2st Pitch Bend)");
+                break;
+            case GS_CMD_PRESET_CHRM:
+                gs_params_load_preset(GS_MODE_CHROMATIC);
+                gs_sdio_send_log("[P4] Preset -> CHROMATIC (Quantized)");
+                break;
+            case GS_CMD_PLAY_TEST:
+                gs_sdio_send_log("[P4] Playing test arpeggio to USB MIDI...");
+                gs_trigger_test_arpeggio();
+                break;
+            case GS_CMD_RESET_DSP_MAX:
+                g_telem.dsp_us_max = 0;
+                g_telem.dsp_cycles_max = 0;
+                gs_sdio_send_log("[P4] Reset max DSP latency counter");
+                break;
+            default:
+                break;
+        }
+    }
+}
+
+static void sdio_host_task(void *arg)
+{
+    (void)arg;
+    static DMA_ATTR __attribute__((aligned(64))) uint8_t rx_buf[GS_SDIO_BUF_SIZE];
+    int tx_div = 0;
+
+    reset_c6_coprocessor();
+
+    for (;;) {
+        if (!atomic_load_explicit(&s_ready, memory_order_acquire)) {
+            bool ok = false;
+            if (xSemaphoreTake(s_mux, pdMS_TO_TICKS(100)) == pdTRUE) {
+                ok = init_sdio_bus();
+                xSemaphoreGive(s_mux);
+            }
+            if (ok) {
+                atomic_store_explicit(&s_ready, true, memory_order_release);
+                ESP_LOGI(TAG, "SDIO 4-bit link to ESP32-C6 ONLINE (GPIO14-19, RST=54)");
+                gs_sdio_send_log("[P4] SDIO link established (400 MHz PIE-SIMD ready)");
+            } else {
+                vTaskDelay(pdMS_TO_TICKS(500));
+            }
+            continue;
+        }
+
+        // 1. Poll incoming commands/params from C6 Web UI
+        size_t rx_len = 0;
+        esp_err_t err = ESP_ERR_TIMEOUT;
+        if (xSemaphoreTake(s_mux, pdMS_TO_TICKS(20)) == pdTRUE) {
+            err = essl_get_packet(s_essl, rx_buf, sizeof(rx_buf), &rx_len, 10);
+            xSemaphoreGive(s_mux);
+        }
+        if (err == ESP_OK && rx_len > 0) {
+            handle_rx_frame(rx_buf, rx_len);
+        } else if (err != ESP_ERR_TIMEOUT && err != ESP_ERR_NOT_FOUND) {
+            ESP_LOGW(TAG, "SDIO link lost (%s) — reconnecting...", esp_err_to_name(err));
+            atomic_store_explicit(&s_ready, false, memory_order_release);
+            vTaskDelay(pdMS_TO_TICKS(300));
+            continue;
+        }
+
+        // 2. Push live telemetry snapshot every ~50 ms (20 Hz)
+        if (++tx_div >= 5) {
+            tx_div = 0;
+            gs_wire_telem_t t = {
+                .rms             = g_telem.rms,
+                .peak            = g_telem.peak,
+                .detected_hz     = g_telem.detected_hz,
+                .clarity         = g_telem.clarity,
+                .cents_offset    = g_telem.cents_offset,
+                .active_note     = g_telem.active_note,
+                .last_velocity   = g_telem.last_velocity,
+                .active_scale    = g_telem.active_scale,
+                .flags           = (uint8_t)((g_telem.nux_streaming ? 1 : 0) | (g_telem.midi_mounted ? 2 : 0)),
+                .dsp_us_last     = g_telem.dsp_us_last,
+                .dsp_us_max      = g_telem.dsp_us_max,
+                .usb_isoc_pkts   = g_telem.usb_isoc_pkts,
+                .usb_isoc_errors = g_telem.usb_isoc_errors,
+                .audio_overruns  = g_telem.audio_overruns,
+                .midi_tx_count   = g_telem.midi_tx_count,
+                .raw_l_peak      = g_telem.raw_l_peak,
+                .raw_r_peak      = g_telem.raw_r_peak,
+                .params = {
+                    .mode             = (uint8_t)g_params.mode,
+                    .input_chan       = (uint8_t)g_params.input_chan,
+                    .midi_channel     = g_params.midi_channel,
+                    .pitch_bend_range = g_params.pitch_bend_range,
+                    .expr_cc_num      = g_params.expr_cc_num,
+                    .gate_open_rms    = g_params.gate_open_rms,
+                    .gate_close_rms   = g_params.gate_close_rms,
+                    .onset_ratio      = g_params.onset_ratio,
+                    .clarity_thresh   = g_params.clarity_thresh,
+                },
+            };
+            send_sdio_frame(GS_MSG_TELEMETRY, &t, sizeof(t));
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+
+void gs_sdio_send_log(const char *msg)
+{
+    if (!msg) return;
+    size_t l = strlen(msg);
+    if (l > 200) l = 200;
+    send_sdio_frame(GS_MSG_LOG, msg, (uint16_t)l);
+}
+
+bool gs_sdio_is_ready(void)
+{
+    return atomic_load_explicit(&s_ready, memory_order_acquire);
+}
+
+void gs_sdio_host_init(void)
+{
+    s_mux = xSemaphoreCreateMutex();
+    // Low priority (2) on Core 0 so it NEVER preempts USB Audio (9-10) or MIDI (7-8) or Core 1 DSP!
+    xTaskCreatePinnedToCore(sdio_host_task, "sdio_c6", 4096, NULL, 2, NULL, 0);
+}

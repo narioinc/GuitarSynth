@@ -9,6 +9,7 @@
 #include "usb_midi_dev.h"
 #include "uac2_nux_host.h"
 #include "dsp_pitch_engine.h"
+#include "link_sdio_host.h"
 
 static const char *TAG = "guitar_synth";
 
@@ -29,18 +30,18 @@ void gs_params_load_preset(gs_play_mode_t mode)
     if (mode == GS_MODE_EXPRESSIVE) {
         g_params.pitch_bend_range = 2;    // ±2 semitones (matches Surge XT default!)
         g_params.expr_cc_num      = 0;    // Clean pitch-bend/vibrato without unwanted filter wobble
-        g_params.gate_open_rms    = 0.018f; // ~18x above NUX -60 dBFS noise floor
-        g_params.gate_close_rms   = 0.007f;
-        g_params.onset_ratio      = 2.2f;
-        g_params.clarity_thresh   = 0.85f;
+        g_params.gate_open_rms    = 0.014f;
+        g_params.gate_close_rms   = 0.005f;
+        g_params.onset_ratio      = 1.8f;
+        g_params.clarity_thresh   = 0.80f;
     } else {
-        // GS_MODE_CHROMATIC (tight quantized synths / arps / basslines)
+        // GS_MODE_CHROMATIC (tight quantized synths / fast scales / arpeggios)
         g_params.pitch_bend_range = 2;
         g_params.expr_cc_num      = 0;
-        g_params.gate_open_rms    = 0.020f;
-        g_params.gate_close_rms   = 0.008f;
-        g_params.onset_ratio      = 2.1f;
-        g_params.clarity_thresh   = 0.87f;
+        g_params.gate_open_rms    = 0.014f;
+        g_params.gate_close_rms   = 0.005f;
+        g_params.onset_ratio      = 1.7f;
+        g_params.clarity_thresh   = 0.78f;
     }
 }
 
@@ -53,7 +54,7 @@ static const char *midi_note_name(int8_t note, char buf[6])
     return buf;
 }
 
-static void play_midi_test_chime(void)
+void gs_trigger_test_arpeggio(void)
 {
     const uint8_t notes[4] = {52, 56, 59, 64}; // E3, G#3, B3, E4 (E major guitar chord arpeggio)
     uint8_t ch = g_params.midi_channel;
@@ -65,6 +66,11 @@ static void play_midi_test_chime(void)
         gs_midi_note_off(ch, notes[i]);
         vTaskDelay(pdMS_TO_TICKS(40));
     }
+}
+
+static void play_midi_test_chime(void)
+{
+    gs_trigger_test_arpeggio();
 }
 
 // Low-priority UART0 telemetry & live preset/tuning CLI (Core 0, prio 1 — never impacts audio!)
@@ -88,7 +94,7 @@ static void telemetry_cli_task(void *arg)
             switch (ch) {
                 case 'e':
                 case 'E':
-                    gs_params_load_preset(GS_MODE_EXPRESSIVE);
+                    gs_params_load_preset(GS_MODE_CHROMATIC);
                     ESP_LOGI(TAG, ">>> Preset: EXPRESSIVE (Pitch Bend +/-12st, Vibrato, CC#74)");
                     break;
                 case 'c':
@@ -144,7 +150,7 @@ void app_main(void)
     ESP_LOGI(TAG, "  ESP32-P4 GuitarSynth — Ultra-Low-Latency Guitar->MIDI ");
     ESP_LOGI(TAG, "========================================================");
 
-    gs_params_load_preset(GS_MODE_EXPRESSIVE);
+    gs_params_load_preset(GS_MODE_CHROMATIC);
 
     // 1. Core 1: Start isolated PIE-SIMD DSP Pitch Engine first
     dsp_pitch_engine_init();
@@ -155,6 +161,9 @@ void app_main(void)
     // 3. Core 0: Start High-Speed UAC 2.0 Host (Type-A -> NUX Mighty Plug Pro)
     uac2_nux_host_init();
 
-    // 4. Core 0 (lowest priority): Live Telemetry & Preset CLI over UART0
+    // 4. Core 0 (low priority): 4-bit SDIO Host Link to ESP32-C6 Web UI (guitarsynth.local)
+    gs_sdio_host_init();
+
+    // 5. Core 0 (lowest priority): Live Telemetry & Preset CLI over UART0
     xTaskCreatePinnedToCore(telemetry_cli_task, "cli", 4096, NULL, 1, NULL, 0);
 }

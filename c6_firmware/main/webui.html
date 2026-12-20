@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GuitarSynth — ESP32-P4 Low-Latency MIDI</title>
+<style>
+  :root{--bg:#0b0f17;--card:#141b29;--border:#243047;--accent:#38bdf8;--green:#22c55e;--amber:#f59e0b;--red:#ef4444;--text:#e2e8f0;--muted:#94a3b8}
+  *{box-sizing:border-box;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  body{margin:0;background:var(--bg);color:var(--text);padding:16px;max-width:1040px;margin-inline:auto}
+  header{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:16px}
+  h1{margin:0;font-size:1.35rem;letter-spacing:.3px}
+  .badges{display:flex;gap:8px;flex-wrap:wrap}
+  .badge{padding:4px 10px;border-radius:999px;font-size:.78rem;font-weight:600;background:#1e293b;color:var(--muted);border:1px solid var(--border)}
+  .badge.ok{background:#052e16;color:#4ade80;border-color:#166534}
+  .badge.warn{background:#451a03;color:#fbbf24;border-color:#92400e}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px}
+  .card h2{margin:0 0 12px;font-size:.95rem;color:var(--accent);text-transform:uppercase;letter-spacing:.8px}
+  .tuner{text-align:center;padding:8px 0}
+  .note{font-size:3.6rem;font-weight:800;line-height:1;color:#fff}
+  .hz{font-size:1rem;color:var(--muted);margin-top:4px}
+  .bar-wrap{height:10px;background:#0f172a;border-radius:6px;overflow:hidden;margin:10px 0;border:1px solid var(--border)}
+  .bar{height:100%;background:linear-gradient(90deg,var(--accent),var(--green));width:0%;transition:width .06s linear}
+  .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}
+  .stat{background:#0f172a;border:1px solid var(--border);border-radius:8px;padding:8px;text-align:center}
+  .stat .v{font-size:1.05rem;font-weight:700;color:#fff}
+  .stat .l{font-size:.7rem;color:var(--muted);text-transform:uppercase}
+  .btn-row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+  button{background:#1e293b;color:#fff;border:1px solid var(--border);padding:8px 14px;border-radius:8px;cursor:pointer;font-weight:600;font-size:.85rem}
+  button:hover{border-color:var(--accent)}
+  button.active{background:var(--accent);color:#04121f;border-color:var(--accent)}
+  button.action{background:#1d4ed8;border-color:#2563eb}
+  .ctrl{margin-bottom:10px}
+  .ctrl label{display:flex;justify-content:space-between;font-size:.82rem;color:var(--muted);margin-bottom:3px}
+  .ctrl label span{color:#fff;font-weight:600}
+  input[type=range]{width:100%;accent-color:var(--accent)}
+  select,input[type=text],input[type=password]{width:100%;background:#0f172a;color:#fff;border:1px solid var(--border);border-radius:6px;padding:7px 9px;font-size:.85rem}
+  pre{background:#070a10;border:1px solid var(--border);border-radius:8px;padding:10px;height:150px;overflow:auto;font-size:.76rem;color:#93c5fd;margin:0;white-space:pre-wrap}
+  .row2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+</style>
+</head>
+<body>
+<header>
+  <h1>GuitarSynth <span style="color:var(--accent);font-weight:400">ESP32-P4</span></h1>
+  <div class="badges">
+    <span id="bLink" class="badge">SDIO: --</span>
+    <span id="bNux" class="badge">NUX: --</span>
+    <span id="bMidi" class="badge">MIDI: --</span>
+    <span id="bWifi" class="badge">Wi-Fi: --</span>
+  </div>
+</header>
+
+<div class="grid">
+  <div class="card">
+    <h2>Live Pitch &amp; Latency</h2>
+    <div class="tuner">
+      <div class="note" id="note">---</div>
+      <div class="hz" id="hz">0.0 Hz &nbsp;|&nbsp; +0 cents &nbsp;|&nbsp; Clarity 0.00</div>
+    </div>
+    <div style="font-size:.75rem;color:var(--muted);display:flex;justify-content:space-between"><span>Input RMS</span><span id="rmsTxt">0.0000</span></div>
+    <div class="bar-wrap"><div class="bar" id="rmsBar"></div></div>
+    <div class="stats">
+      <div class="stat"><div class="v" id="dspUs">--</div><div class="l">DSP µs (Max)</div></div>
+      <div class="stat"><div class="v" id="pkts">--</div><div class="l">USB Pkts / Err</div></div>
+      <div class="stat"><div class="v" id="midiTx">--</div><div class="l">MIDI TX / Scale</div></div>
+    </div>
+    <div class="btn-row" style="margin-top:12px;margin-bottom:0">
+      <button class="action" onclick="sendCmd(3)">Play Test Arpeggio</button>
+      <button onclick="sendCmd(4)">Reset Max µs</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Playing Mode &amp; DSP Tuning</h2>
+    <div class="btn-row">
+      <button id="btnExpr" onclick="sendCmd(1)">Expressive (Pitch Bend)</button>
+      <button id="btnChrm" onclick="sendCmd(2)">Chromatic (Quantized)</button>
+    </div>
+    <div class="row2" style="margin-bottom:10px">
+      <div>
+        <label style="font-size:.78rem;color:var(--muted)">NUX Input Channel</label>
+        <select id="pChan" onchange="pushParams()">
+          <option value="2">L + R Mix</option>
+          <option value="0">Left Only</option>
+          <option value="1">Right Only</option>
+        </select>
+      </div>
+      <div>
+        <label style="font-size:.78rem;color:var(--muted)">Pitch Bend Range</label>
+        <select id="pBend" onchange="pushParams()">
+          <option value="2">±2 Semitones (Surge Default)</option>
+          <option value="12">±12 Semitones</option>
+          <option value="24">±24 Semitones</option>
+        </select>
+      </div>
+    </div>
+    <div class="row2" style="margin-bottom:10px">
+      <div>
+        <label style="font-size:.78rem;color:var(--muted)">Expression CC</label>
+        <select id="pCc" onchange="pushParams()">
+          <option value="0">Off</option>
+          <option value="1">CC#1 (Mod Wheel)</option>
+          <option value="74">CC#74 (Filter Cutoff)</option>
+        </select>
+      </div>
+      <div>
+        <label style="font-size:.78rem;color:var(--muted)">MIDI Channel</label>
+        <select id="pMidiCh" onchange="pushParams()">
+          <option value="0">Ch 1</option><option value="1">Ch 2</option>
+          <option value="2">Ch 3</option><option value="3">Ch 4</option>
+        </select>
+      </div>
+    </div>
+    <div class="ctrl"><label>Gate Open RMS <span id="vGo">0.018</span></label><input type="range" id="pGo" min="0.002" max="0.080" step="0.001" oninput="uiVal('vGo',this.value)" onchange="pushParams()"></div>
+    <div class="ctrl"><label>Gate Close RMS <span id="vGc">0.007</span></label><input type="range" id="pGc" min="0.001" max="0.040" step="0.001" oninput="uiVal('vGc',this.value)" onchange="pushParams()"></div>
+    <div class="ctrl"><label>Onset Retrigger Ratio <span id="vOn">2.2</span></label><input type="range" id="pOn" min="1.2" max="4.0" step="0.1" oninput="uiVal('vOn',this.value)" onchange="pushParams()"></div>
+    <div class="ctrl"><label>Pitch Clarity Threshold <span id="vCl">0.85</span></label><input type="range" id="pCl" min="0.65" max="0.96" step="0.01" oninput="uiVal('vCl',this.value)" onchange="pushParams()"></div>
+  </div>
+
+  <div class="card">
+    <h2>Live Logs</h2>
+    <pre id="logs">Waiting for telemetry...</pre>
+  </div>
+
+  <div class="card">
+    <h2>Wi-Fi &amp; Wireless C6 OTA</h2>
+    <div class="ctrl"><label>Wi-Fi SSID</label><input type="text" id="wSsid" placeholder="SSID"></div>
+    <div class="ctrl"><label>Wi-Fi Password</label><input type="password" id="wPass" placeholder="Password"></div>
+    <div class="btn-row"><button class="action" onclick="saveWifi()">Save Wi-Fi &amp; Reboot C6</button></div>
+    <hr style="border:none;border-top:1px solid var(--border);margin:12px 0">
+    <div class="ctrl"><label>ESP32-C6 OTA Firmware (.bin)</label><input type="file" id="otaFile" accept=".bin"></div>
+    <div class="btn-row" style="margin-bottom:0"><button onclick="uploadOta()">Upload C6 OTA</button><span id="otaMsg" style="font-size:.8rem;color:var(--muted);align-self:center"></span></div>
+  </div>
+</div>
+
+<script>
+const NAMES=["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"];
+let synced=false;
+function uiVal(id,v){document.getElementById(id).textContent=v;}
+function noteName(n){return n<0?"---":NAMES[n%12]+(Math.floor(n/12)-1);}
+async function poll(){
+  try{
+    const r=await fetch('/api/status');
+    const d=await r.json();
+    const setB=(id,txt,ok)=>{const e=document.getElementById(id);e.textContent=txt;e.className='badge '+(ok?'ok':'warn');};
+    setB('bLink','SDIO: '+(d.sdio_ok?'ONLINE':'WAIT'),d.sdio_ok);
+    setB('bNux','NUX: '+(d.nux_streaming?'48kHz RUN':'WAIT'),d.nux_streaming);
+    setB('bMidi','MIDI: '+(d.midi_mounted?'MOUNTED':'WAIT'),d.midi_mounted);
+    setB('bWifi',d.wifi_mode+': '+d.ip,d.wifi_mode==='STA');
+    document.getElementById('note').textContent=noteName(d.active_note);
+    document.getElementById('hz').textContent=`${d.detected_hz.toFixed(1)} Hz  |  ${d.cents_offset>=0?'+':''}${d.cents_offset.toFixed(0)} cents  |  Clarity ${d.clarity.toFixed(2)}`;
+    document.getElementById('rmsTxt').textContent=d.rms.toFixed(4)+` (rawL:${d.raw_l_peak} rawR:${d.raw_r_peak})`;
+    document.getElementById('rmsBar').style.width=Math.min(100,Math.sqrt(d.rms)*140)+'%';
+    document.getElementById('dspUs').textContent=`${d.dsp_us_last} (${d.dsp_us_max})`;
+    document.getElementById('pkts').textContent=`${d.usb_isoc_pkts} / ${d.usb_isoc_errors}`;
+    document.getElementById('midiTx').textContent=`${d.midi_tx_count} / S${d.active_scale}`;
+    document.getElementById('btnExpr').className=d.params.mode===0?'active':'';
+    document.getElementById('btnChrm').className=d.params.mode===1?'active':'';
+    if(!synced && d.sdio_ok){
+      synced=true;
+      document.getElementById('pChan').value=d.params.input_chan;
+      document.getElementById('pBend').value=d.params.pitch_bend_range;
+      document.getElementById('pCc').value=d.params.expr_cc_num;
+      document.getElementById('pMidiCh').value=d.params.midi_channel;
+      document.getElementById('pGo').value=d.params.gate_open_rms.toFixed(3); uiVal('vGo',d.params.gate_open_rms.toFixed(3));
+      document.getElementById('pGc').value=d.params.gate_close_rms.toFixed(3); uiVal('vGc',d.params.gate_close_rms.toFixed(3));
+      document.getElementById('pOn').value=d.params.onset_ratio.toFixed(1); uiVal('vOn',d.params.onset_ratio.toFixed(1));
+      document.getElementById('pCl').value=d.params.clarity_thresh.toFixed(2); uiVal('vCl',d.params.clarity_thresh.toFixed(2));
+    }
+    if(d.logs) document.getElementById('logs').textContent=d.logs;
+  }catch(e){}
+}
+async function sendCmd(cmd){
+  await fetch('/api/cmd?id='+cmd,{method:'POST'});
+  synced=false;
+}
+async function pushParams(){
+  const body={
+    mode: document.getElementById('btnChrm').className==='active'?1:0,
+    input_chan: +document.getElementById('pChan').value,
+    midi_channel: +document.getElementById('pMidiCh').value,
+    pitch_bend_range: +document.getElementById('pBend').value,
+    expr_cc_num: +document.getElementById('pCc').value,
+    gate_open_rms: +document.getElementById('pGo').value,
+    gate_close_rms: +document.getElementById('pGc').value,
+    onset_ratio: +document.getElementById('pOn').value,
+    clarity_thresh: +document.getElementById('pCl').value,
+  };
+  await fetch('/api/params',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+}
+async function saveWifi(){
+  const ssid=document.getElementById('wSsid').value, pass=document.getElementById('wPass').value;
+  if(!ssid) return alert('Enter SSID');
+  await fetch('/api/wifi',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ssid,pass})});
+  alert('Wi-Fi saved! ESP32-C6 is rebooting...');
+}
+async function uploadOta(){
+  const f=document.getElementById('otaFile').files[0];
+  if(!f) return alert('Select a .bin file');
+  const m=document.getElementById('otaMsg');
+  m.textContent='Uploading '+f.size+' bytes...';
+  const r=await fetch('/api/ota/c6',{method:'POST',body:f});
+  m.textContent=r.ok?'OTA OK! Rebooting...':'OTA failed ('+r.status+')';
+}
+setInterval(poll,150);
+poll();
+</script>
+</body>
+</html>
