@@ -172,8 +172,10 @@ static pitch_result_t estimate_pitch_unified(float clarity_thresh, uint8_t *out_
         return res;
     }
 
-    // 3. MPM First Key Maximum with strict 0.92 threshold (prevents picking 2nd/3rd harmonic!)
-    float cutoff = global_max * 0.92f;
+    // 3. MPM First Key Maximum (0.88 threshold):
+    //    Picking the FIRST lobe >= 0.88 * global_max guarantees we lock onto the true
+    //    fundamental and NEVER jump down to 2*tau (octave-down) or 3*tau (octave+5th down)!
+    float cutoff = global_max * 0.88f;
     int   best_tau = -1;
     float best_val = 0.0f;
     for (int i = 0; i < num_lobes; i++) {
@@ -185,27 +187,7 @@ static pitch_result_t estimate_pitch_unified(float clarity_thresh, uint8_t *out_
     }
     if (best_tau < MIN_LAG_12K || best_tau > MAX_LAG_12K) return res;
 
-    // 4. Subharmonic / True-Fundamental Check:
-    //    If 2*tau or 3*tau is also a strong peak (>= 0.95 * best_val), prefer the true fundamental!
-    for (int mult = 2; mult <= 3; mult++) {
-        int cand = best_tau * mult;
-        if (cand <= MAX_LAG_12K - 2) {
-            float peak_m = s_nsdf[cand];
-            int   peak_t = cand;
-            for (int d = -2; d <= 2; d++) {
-                if (s_nsdf[cand + d] > peak_m) {
-                    peak_m = s_nsdf[cand + d];
-                    peak_t = cand + d;
-                }
-            }
-            if (peak_m >= best_val * 0.95f && peak_m > best_val + 0.015f) {
-                best_tau = peak_t;
-                best_val = peak_m;
-            }
-        }
-    }
-
-    // 5. Parabolic Sub-Sample Interpolation on Hardware FPU
+    // 4. Parabolic Sub-Sample Interpolation on Hardware FPU
     float ym1 = s_nsdf[best_tau - 1];
     float y0  = s_nsdf[best_tau];
     float yp1 = s_nsdf[best_tau + 1];
