@@ -10,7 +10,7 @@
 #include "esp_err.h"
 #include "usb/usb_host.h"
 
-static const char *TAG = "uac2_nux";
+static const char *TAG = "usb_audio";
 
 // Pipelined 1.0 ms ISOC IN URBs for zero-gap, minimum-latency streaming
 #define UAC2_NUM_ISOC_URBS      4
@@ -21,6 +21,7 @@ typedef struct {
     usb_host_client_handle_t client_hdl;
     usb_device_handle_t      dev_hdl;
     uint8_t                  dev_addr;
+    uint8_t                  uac_ver;   // 1 = UAC 1.0, 2 = UAC 2.0
     uint8_t                  ac_intf_num;
     uint8_t                  as_in_intf_num;
     uint8_t                  as_in_alt;
@@ -106,40 +107,59 @@ static void isoc_in_cb(usb_transfer_t *xfer)
     if (pkt->status == USB_TRANSFER_STATUS_COMPLETED && pkt->actual_num_bytes > 0) {
         const uint8_t *raw = xfer->data_buffer;
         int nbytes = pkt->actual_num_bytes;
+        int ch = s_uac.num_channels > 0 ? s_uac.num_channels : 2;
+        int ss = s_uac.subslot_size;
+        int frame_bytes = ch * ss;
 
-        if (s_uac.subslot_size == 4 && s_uac.num_channels == 2) {
-            // Stereo 32-bit slots (24-bit PCM MSB-aligned in int32_t, standard UAC2)
-            int frames = nbytes / 8;
+        if (frame_bytes > 0 && (ss == 2 || ss == 3 || ss == 4)) {
+            int frames = nbytes / frame_bytes;
             if (frames > (int)(sizeof(s_hop_mono) / sizeof(s_hop_mono[0]))) {
                 frames = (int)(sizeof(s_hop_mono) / sizeof(s_hop_mono[0]));
             }
-            const int32_t *s32 = (const int32_t *)raw;
             gs_input_chan_t ch_mode = g_params.input_chan;
             int32_t lp = 0, rp = 0;
 
             for (int i = 0; i < frames; i++) {
-                int32_t l = s32[i * 2];
-                int32_t r = s32[i * 2 + 1];
-                int32_t al = (l < 0) ? -l : l;
-                int32_t ar = (r < 0) ? -r : r;
+                const uint8_t *fp = raw + i * frame_bytes;
+                int32_t l32 = 0, r32 = 0;
+
+                if (ss == 4) {
+                    // 32-bit slot (24-bit MSB-aligned or 32-bit PCM)
+                    const int32_t *s32 = (const int32_t *)fp;
+                    l32 = s32[0];
+                    r32 = (ch >= 2) ? s32[1] : l32;
+                } else if (ss == 3) {
+                    // 24-bit packed little-endian -> align to 32-bit MSB
+                    l32 = ((int32_t)(int8_t)fp[2] << 24) | ((int32_t)fp[1] << 16) | ((int32_t)fp[0] << 8);
+                    if (ch >= 2) {
+                        r32 = ((int32_t)(int8_t)fp[5] << 24) | ((int32_t)fp[4] << 16) | ((int32_t)fp[3] << 8);
+                    } else {
+                        r32 = l32;
+                    }
+                } else {
+                    // 16-bit signed PCM -> align to 32-bit MSB
+                    const int16_t *s16 = (const int16_t *)fp;
+                    l32 = (int32_t)s16[0] << 16;
+                    r32 = (ch >= 2) ? ((int32_t)s16[1] << 16) : l32;
+                }
+
+                int32_t al = (l32 < 0) ? -l32 : l32;
+                int32_t ar = (r32 < 0) ? -r32 : r32;
                 if (al > lp) lp = al;
                 if (ar > rp) rp = ar;
 
                 int32_t mono32;
-                if (ch_mode == GS_CHAN_LEFT) {
-                    mono32 = l;
+                if (ch_mode == GS_CHAN_LEFT || ch == 1) {
+                    mono32 = l32;
                 } else if (ch_mode == GS_CHAN_RIGHT) {
-                    mono32 = r;
+                    mono32 = r32;
                 } else {
-                    mono32 = (l >> 1) + (r >> 1);
+                    mono32 = (l32 >> 1) + (r32 >> 1);
                 }
 
-                // NUX NMP-03 UAC2 24-bit in 32-bit slot is MSB-aligned (bits 31..8).
-                // Shift >> 16 maps 32-bit signed -> Q15 int16_t [-32768..+32767] cleanly.
                 s_hop_mono[i] = (int16_t)(mono32 >> 16);
             }
 
-            // Track peak raw 32-bit amplitudes (decays slowly in telemetry reader)
             if (lp > g_telem.raw_l_peak) g_telem.raw_l_peak = lp;
             if (rp > g_telem.raw_r_peak) g_telem.raw_r_peak = rp;
 
@@ -165,7 +185,7 @@ static void isoc_in_cb(usb_transfer_t *xfer)
     }
 }
 
-static bool parse_uac2_capture_descriptors(const usb_config_desc_t *cfg)
+static bool parse_uac_capture_descriptors(const usb_config_desc_t *cfg)
 {
     const uint8_t *p = (const uint8_t *)cfg;
     int total = cfg->wTotalLength;
@@ -173,11 +193,12 @@ static bool parse_uac2_capture_descriptors(const usb_config_desc_t *cfg)
 
     bool found_ac = false;
     bool in_as_candidate = false;
-    uint8_t cur_intf = 0, cur_alt = 0;
+    uint8_t cur_intf = 0, cur_alt = 0, cur_ver = 2;
     uint8_t cur_ch = 2, cur_subslot = 4;
 
     s_uac.clock_id = 0x10;
     s_uac.isoc_in_ep = 0;
+    s_uac.uac_ver = 2;
 
     while (off + 2 <= total) {
         uint8_t len = p[off];
@@ -187,33 +208,46 @@ static bool parse_uac2_capture_descriptors(const usb_config_desc_t *cfg)
         if (type == USB_B_DESCRIPTOR_TYPE_INTERFACE) {
             const usb_intf_desc_t *intf = (const usb_intf_desc_t *)(p + off);
             in_as_candidate = false;
-            if (intf->bInterfaceClass == 0x01 && intf->bInterfaceSubClass == 0x01 && intf->bInterfaceProtocol == 0x20) {
+            if (intf->bInterfaceClass == 0x01 && intf->bInterfaceSubClass == 0x01 &&
+                (intf->bInterfaceProtocol == 0x20 || intf->bInterfaceProtocol == 0x00)) {
                 s_uac.ac_intf_num = intf->bInterfaceNumber;
+                s_uac.uac_ver     = (intf->bInterfaceProtocol == 0x20) ? 2 : 1;
                 found_ac = true;
             } else if (intf->bInterfaceClass == 0x01 && intf->bInterfaceSubClass == 0x02 &&
-                       intf->bInterfaceProtocol == 0x20 && intf->bAlternateSetting > 0 && intf->bNumEndpoints > 0) {
+                       (intf->bInterfaceProtocol == 0x20 || intf->bInterfaceProtocol == 0x00) &&
+                       intf->bAlternateSetting > 0 && intf->bNumEndpoints > 0) {
                 in_as_candidate = true;
-                cur_intf = intf->bInterfaceNumber;
-                cur_alt  = intf->bAlternateSetting;
-                cur_ch   = 2;
-                cur_subslot = 4;
+                cur_intf    = intf->bInterfaceNumber;
+                cur_alt     = intf->bAlternateSetting;
+                cur_ver     = (intf->bInterfaceProtocol == 0x20) ? 2 : 1;
+                cur_ch      = 2;
+                cur_subslot = (cur_ver == 2) ? 4 : 2;
             }
-        } else if (type == 0x24 && found_ac && !in_as_candidate && len >= 4 && p[off + 2] == 0x0A) {
-            // UAC2 Clock Source descriptor -> bClockID is at offset 3
+        } else if (type == 0x24 && found_ac && !in_as_candidate && s_uac.uac_ver == 2 && len >= 4 && p[off + 2] == 0x0A) {
+            // UAC 2.0 Clock Source descriptor -> bClockID is at offset 3
             s_uac.clock_id = p[off + 3];
         } else if (type == 0x24 && in_as_candidate) {
             uint8_t sub = p[off + 2];
-            if (sub == 0x01 && len >= 11) {
-                cur_ch = p[off + 10]; // UAC2 AS_GENERAL bNrChannels
-            } else if (sub == 0x02 && len >= 6) {
-                cur_subslot = p[off + 4]; // UAC2 FORMAT_TYPE_I bSubslotSize
+            if (cur_ver == 2) {
+                if (sub == 0x01 && len >= 11) {
+                    cur_ch = p[off + 10];      // UAC2 AS_GENERAL bNrChannels
+                } else if (sub == 0x02 && len >= 6) {
+                    cur_subslot = p[off + 4];  // UAC2 FORMAT_TYPE_I bSubslotSize
+                }
+            } else {
+                // UAC 1.0 FORMAT_TYPE_I descriptor: offset 4 = bNrChannels, offset 5 = bSubframeSize
+                if (sub == 0x02 && len >= 7) {
+                    cur_ch      = p[off + 4];
+                    cur_subslot = p[off + 5];
+                }
             }
         } else if (type == USB_B_DESCRIPTOR_TYPE_ENDPOINT && in_as_candidate) {
             const usb_ep_desc_t *ep = (const usb_ep_desc_t *)(p + off);
             bool is_in = (ep->bEndpointAddress & 0x80) != 0;
             bool is_isoc = (ep->bmAttributes & 0x03) == 0x01;
-            // Skip explicit feedback endpoints (maxPkt <= 8)
+            // Skip explicit feedback endpoints (maxPkt <= 16)
             if (is_in && is_isoc && ep->wMaxPacketSize > 16) {
+                s_uac.uac_ver        = cur_ver;
                 s_uac.as_in_intf_num = cur_intf;
                 s_uac.as_in_alt      = cur_alt;
                 s_uac.isoc_in_ep     = ep->bEndpointAddress;
@@ -246,10 +280,10 @@ static void stop_and_close_device(void)
         usb_host_device_close(s_uac.client_hdl, s_uac.dev_hdl);
         s_uac.dev_hdl = NULL;
     }
-    ESP_LOGW(TAG, "NUX UAC2 device detached");
+    ESP_LOGW(TAG, "USB Audio Interface detached");
 }
 
-static void start_nux_uac2_stream(uint8_t dev_addr)
+static void start_usb_audio_stream(uint8_t dev_addr)
 {
     if (s_uac.dev_hdl) {
         stop_and_close_device();
@@ -269,27 +303,37 @@ static void start_nux_uac2_stream(uint8_t dev_addr)
         return;
     }
 
-    if (!parse_uac2_capture_descriptors(cfg)) {
-        ESP_LOGW(TAG, "USB dev addr=%u has no UAC2 capture interface; ignoring", dev_addr);
+    if (!parse_uac_capture_descriptors(cfg)) {
+        ESP_LOGW(TAG, "USB dev addr=%u has no UAC 1.0/2.0 capture interface; ignoring", dev_addr);
         usb_host_device_close(s_uac.client_hdl, s_uac.dev_hdl);
         s_uac.dev_hdl = NULL;
         return;
     }
 
-    ESP_LOGI(TAG, "Found UAC2 Capture: AC=%u, AS_IN=%u alt=%u, EP=0x%02X mps=%u, %uch x %uB, clk=0x%02X",
-             s_uac.ac_intf_num, s_uac.as_in_intf_num, s_uac.as_in_alt,
+    ESP_LOGI(TAG, "Found UAC %u.0 Audio Interface: AC=%u, AS_IN=%u alt=%u, EP=0x%02X mps=%u, %uch x %uB, clk=0x%02X",
+             s_uac.uac_ver, s_uac.ac_intf_num, s_uac.as_in_intf_num, s_uac.as_in_alt,
              s_uac.isoc_in_ep, s_uac.isoc_in_mps, s_uac.num_channels,
              s_uac.subslot_size, s_uac.clock_id);
 
-    // Claim Audio Control (0) and Audio Streaming IN (1, alt 1)
+    // Claim Audio Control and Audio Streaming IN interfaces
     ESP_ERROR_CHECK(usb_host_interface_claim(s_uac.client_hdl, s_uac.dev_hdl, s_uac.ac_intf_num, 0));
     ESP_ERROR_CHECK(usb_host_interface_claim(s_uac.client_hdl, s_uac.dev_hdl, s_uac.as_in_intf_num, s_uac.as_in_alt));
 
-    // UAC2 SET_CUR sample rate = 48000 Hz on Clock Source Entity (CS_SAM_FREQ_CONTROL = 0x01)
-    uint32_t sr = GS_SAMPLE_RATE_HZ;
-    err = send_control_req(0x21, 0x01, (0x01 << 8), ((uint16_t)s_uac.clock_id << 8) | s_uac.ac_intf_num,
-                           (const uint8_t *)&sr, sizeof(sr));
-    ESP_LOGI(TAG, "UAC2 SET_CUR 48000 Hz (clk=0x%02X): %s", s_uac.clock_id, esp_err_to_name(err));
+    // Negotiate 48000 Hz sample rate (UAC 2.0 Clock Source OR UAC 1.0 Endpoint SET_CUR)
+    if (s_uac.uac_ver == 2) {
+        uint32_t sr = GS_SAMPLE_RATE_HZ;
+        err = send_control_req(0x21, 0x01, (0x01 << 8), ((uint16_t)s_uac.clock_id << 8) | s_uac.ac_intf_num,
+                               (const uint8_t *)&sr, sizeof(sr));
+        ESP_LOGI(TAG, "UAC2 SET_CUR 48000 Hz (clk=0x%02X): %s", s_uac.clock_id, esp_err_to_name(err));
+    } else {
+        uint8_t sr3[3] = {
+            (uint8_t)(GS_SAMPLE_RATE_HZ & 0xFF),
+            (uint8_t)((GS_SAMPLE_RATE_HZ >> 8) & 0xFF),
+            (uint8_t)((GS_SAMPLE_RATE_HZ >> 16) & 0xFF),
+        };
+        err = send_control_req(0x22, 0x01, 0x0100, s_uac.isoc_in_ep, sr3, sizeof(sr3));
+        ESP_LOGI(TAG, "UAC1 SET_CUR 48000 Hz (ep=0x%02X): %s", s_uac.isoc_in_ep, esp_err_to_name(err));
+    }
 
     // Standard SET_INTERFACE(as_in_intf_num, as_in_alt) to start Isochronous IN stream
     err = send_control_req(0x01, 0x0B, s_uac.as_in_alt, s_uac.as_in_intf_num, NULL, 0);
@@ -326,7 +370,7 @@ static void start_nux_uac2_stream(uint8_t dev_addr)
         }
     }
 
-    ESP_LOGI(TAG, "NUX UAC2 48 kHz 1.0 ms Isochronous IN streaming ACTIVE!");
+    ESP_LOGI(TAG, "USB Audio Interface 48 kHz 1.0 ms Isochronous IN streaming ACTIVE!");
 }
 
 static void client_event_cb(const usb_host_client_event_msg_t *msg, void *arg)
@@ -357,7 +401,7 @@ static void uac2_client_task(void *arg)
         },
     };
     ESP_ERROR_CHECK(usb_host_client_register(&cli_cfg, &s_uac.client_hdl));
-    ESP_LOGI(TAG, "UAC2 Host client ready on Core 0 (waiting for NUX NMP-03)...");
+    ESP_LOGI(TAG, "Universal USB Audio Host ready on Core 0 (waiting for any UAC 1.0/2.0 audio interface)...");
 
     for (;;) {
         usb_host_client_handle_events(s_uac.client_hdl, pdMS_TO_TICKS(5));
@@ -369,7 +413,7 @@ static void uac2_client_task(void *arg)
         if (s_uac.pending_new_addr != 0) {
             uint8_t addr = s_uac.pending_new_addr;
             s_uac.pending_new_addr = 0;
-            start_nux_uac2_stream(addr);
+            start_usb_audio_stream(addr);
         }
     }
 }

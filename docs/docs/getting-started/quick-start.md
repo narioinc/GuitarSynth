@@ -12,8 +12,8 @@ Follow these steps to go from power-on to playing your first synthesizer notes w
 ---
 
 ## Step 1: Connect Everything
-1. Plug your guitar into the **NUX Mighty Plug Pro** and turn it on.
-2. Connect the NUX USB-C port to the **top USB-A port furthest from the Ethernet jack** on the Waveshare ESP32-P4 board (yellow jumper on **`DEVICE`**).
+1. Plug your guitar into any class-compliant **USB Audio Interface** (e.g., Focusrite Scarlett, NUX Mighty Plug Pro, Fender Mustang Micro, iRig HD 2, etc.) set to a **clean / dry** output.
+2. Connect the audio interface to the USB-A Host port on the GuitarSynth board (see [Hardware & Wiring](./hardware-wiring)).
 3. Connect both Type-C ports (`USB-TO-UART` and `USB`) to your computer.
 
 ## Step 2: Open the Web Control Panel
@@ -23,9 +23,9 @@ Follow these steps to go from power-on to playing your first synthesizer notes w
 4. Once connected to your network, open **`http://guitarsynth.local`** in any browser.
 
 Verify the four status badges at the top of the page turn green:
-- `SDIO: ONLINE`
-- `NUX: 48kHz RUN`
-- `MIDI: MOUNTED`
+- `ENGINE: ONLINE`
+- `AUDIO: 48kHz RUN`
+- `MIDI: READY`
 - `STA: <your-ip>`
 
 ## Step 3: Route MIDI to Your Synth

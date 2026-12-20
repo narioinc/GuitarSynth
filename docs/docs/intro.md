@@ -4,13 +4,13 @@ title: Welcome to GuitarSynth ESP32-P4
 sidebar_label: Introduction
 ---
 
-# GuitarSynth ESP32-P4
+# GuitarSynth
 
 ![GuitarSynth Banner](/img/banner.svg)
 
-**GuitarSynth ESP32-P4** is an ultra-low-latency, dual-chip hardware **Guitar-to-MIDI Synthesizer Controller** built on the **Waveshare ESP32-P4-WIFI6-DEV-KIT**.
+**GuitarSynth** is an ultra-low-latency hardware **Guitar-to-MIDI Synthesizer Controller** built on a dual-chip ESP32-P4 + ESP32-C6 architecture.
 
-It receives 48 kHz dry guitar audio directly over **USB 2.0 High-Speed (480 Mbps)** from a USB audio interface (such as the **NUX Mighty Plug Pro**), runs a **128-bit PIE-SIMD** pitch & polyphonic DSP engine on an isolated 400 MHz RISC-V core, and outputs class-compliant **USB MIDI** to software synthesizers (like **Surge XT**, **Vital**, **Dexed**) or hardware synths—while an onboard **ESP32-C6** hosts a real-time Wi-Fi control panel at `http://guitarsynth.local`.
+It connects to **any class-compliant USB Audio Interface (UAC 1.0 or UAC 2.0)** at 48 kHz (16-bit, 24-bit packed, or 32-bit PCM, mono or stereo — such as a Focusrite Scarlett, NUX Mighty Plug Pro, Fender Mustang Micro, iRig HD, Line 6 HX Stomp, or Behringer UMC), runs a **128-bit PIE-SIMD** pitch & polyphonic DSP engine on an isolated 400 MHz core, and outputs class-compliant **USB MIDI** to software synthesizers (**Surge XT**, **Vital**, **Dexed**, DAWs) or hardware synths—while hosting a real-time wireless control panel at `http://guitarsynth.local`.
 
 ![GuitarSynth Live Web Control Panel](/img/screenshots/dashboard-full.png)
 
@@ -22,13 +22,13 @@ Low latency is non-negotiable for guitar synthesis. GuitarSynth is engineered fr
 
 | Pipeline Stage | Hardware / Implementation | Typical Time |
 |---|---|---|
-| **USB Audio Capture** | ESP32-P4 USB 2.0 High-Speed Host (`480 Mbps`, 1 ms ISOC frames, 48 kHz) | `1.0 ms` |
+| **USB Audio Capture** | Universal USB Audio Host (UAC 1.0 & UAC 2.0, 16/24/32-bit PCM, 48 kHz, 1 ms ISOC) | `1.0 ms` |
 | **DSP Pitch / Poly Engine** | Isolated Core 1 @ 400 MHz using 128-bit PIE SIMD (`dsps_dotprod_s16_arp4`) | `0.017 – 0.18 ms` |
 | **MIDI FX & Arpeggiator** | Lock-free Core 1 / Core 0 handoff + TinyUSB Full-Speed MIDI Device | `< 0.5 ms` |
 | **Control Plane / Web UI** | Offloaded to ESP32-C6 over 4-bit SDIO (`prio 2` on Core 0) | `0.0 ms` DSP jitter |
 
 ### Dual-Core Isolation on ESP32-P4
-- **Core 0:** USB High-Speed Host (NUX audio input), TinyUSB MIDI Device (computer output), and low-priority 4-bit SDIO link to the ESP32-C6.
+- **Core 0:** Universal USB Audio Host (any UAC 1.0/2.0 interface), TinyUSB MIDI Device (computer/synth output), and low-priority link to the wireless Web UI coprocessor.
 - **Core 1:** 100% dedicated to real-time DSP—no Wi-Fi, no HTTP, no logging, no PSRAM access in the audio path.
 
 ---

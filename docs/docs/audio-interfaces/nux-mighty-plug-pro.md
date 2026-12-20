@@ -3,9 +3,9 @@ title: NUX Mighty Plug Pro (NMP-03) Setup
 sidebar_label: NUX Mighty Plug Pro
 ---
 
-# NUX Mighty Plug Pro (NMP-03) Setup
+# Example Interface: NUX Mighty Plug Pro
 
-The **NUX Mighty Plug Pro** (`VID 0x1FC9, PID 0x8260`) is the reference USB audio interface tested and optimized for GuitarSynth. It operates as a class-compliant **USB Audio Class 2.0 (UAC 2.0)** High-Speed device.
+The **NUX Mighty Plug Pro** is one example of a compact, class-compliant **USB Audio Class 2.0 (UAC 2.0)** interface that works plug-and-play with GuitarSynth. For other compatible interfaces (Focusrite Scarlett, Fender Mustang Micro, iRig HD, Line 6 HX Stomp, Behringer UMC, etc.), see [Supported USB Audio Interfaces](./other-interfaces).
 
 ---
 

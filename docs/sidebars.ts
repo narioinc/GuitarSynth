@@ -17,8 +17,8 @@ const sidebars: SidebarsConfig = {
       type: 'category',
       label: 'Audio Interfaces',
       items: [
-        'audio-interfaces/nux-mighty-plug-pro',
         'audio-interfaces/other-interfaces',
+        'audio-interfaces/nux-mighty-plug-pro',
       ],
     },
     {

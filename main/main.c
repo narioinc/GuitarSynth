@@ -311,7 +311,7 @@ static void telemetry_cli_task(void *arg)
         if (live_log && (++tick >= 10)) { // Print every 500 ms
             tick = 0;
             char nbuf[6];
-            ESP_LOGI(TAG, "[%s] NUX:%s pkts=%lu err=%lu ovr=%lu | DSP:%luus(max %luus) sc=%u | RMS=%.4f rawL=%ld rawR=%ld | Note=%s(%.1fHz %+.0fc cl=%.2f) MIDI_TX=%lu",
+            ESP_LOGI(TAG, "[%s] AUDIO:%s pkts=%lu err=%lu ovr=%lu | DSP:%luus(max %luus) sc=%u | RMS=%.4f rawL=%ld rawR=%ld | Note=%s(%.1fHz %+.0fc cl=%.2f) MIDI_TX=%lu",
                      (g_params.mode == GS_MODE_EXPRESSIVE) ? "EXPR" : "CHRM",
                      g_telem.nux_streaming ? "RUN" : "WAIT",
                      (unsigned long)g_telem.usb_isoc_pkts,
@@ -367,7 +367,7 @@ void app_main(void)
     // 2. Core 0: Start Full-Speed USB MIDI Device (Type-C "USB" port, GPIO24/25)
     usb_midi_dev_init();
 
-    // 3. Core 0: Start High-Speed UAC 2.0 Host (Type-A -> NUX Mighty Plug Pro)
+    // 3. Core 0: Start Universal USB Audio Host (UAC 1.0 / 2.0 Audio Interface)
     uac2_nux_host_init();
 
     // 4. Core 0 (low priority): 4-bit SDIO Host Link to ESP32-C6 Web UI (guitarsynth.local)

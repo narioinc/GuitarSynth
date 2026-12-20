@@ -17,9 +17,9 @@ Four live status badges update every **150 ms**:
 
 | Badge | Green (`OK`) Meaning | Amber (`WAIT`) Meaning |
 |---|---|---|
-| **`SDIO`** | P4 ↔ C6 4-bit SDIO telemetry active | P4 is rebooting or SDIO link is syncing |
-| **`NUX`** | USB audio interface streaming at 48 kHz | Interface disconnected or muted |
-| **`MIDI`** | USB MIDI device mounted by host PC/synth | `USB` Type-C port not connected to host |
+| **`ENGINE`** | Audio/DSP core link active | Core is rebooting or syncing |
+| **`AUDIO`** | USB audio interface streaming at 48 kHz | Audio interface disconnected or muted |
+| **`MIDI`** | USB MIDI device ready on host PC/synth | `USB` Type-C port not connected to host |
 | **`STA / AP`** | Connected to your Wi-Fi network (`STA: <IP>`) | Running in Captive Portal fallback (`AP: 192.168.4.1`) |
 
 ---
