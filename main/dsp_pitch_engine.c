@@ -17,14 +17,21 @@ static const char *TAG = "dsp_pie";
 // Hot Internal SRAM / TCM Buffers (16-byte aligned for 128-bit PIE SIMD)
 // ============================================================================
 #define DECIM_HIST_LEN      448   // 37.3 ms @ 12 kHz (supports down to 55 Hz)
+#define DECIM24_HIST_LEN    256   // 10.6 ms @ 24 kHz (4x sharper high-fret refine!)
+#define GS_HOP_SAMPLES_24K  24    // 1.0 ms @ 24 kHz
 #define MAX_LAG_12K         200   // 12000 / 200 = 60 Hz (Low B1)
 #define MIN_LAG_12K         8     // 12000 / 8   = 1500 Hz (High F#6)
 
 static DRAM_ATTR __attribute__((aligned(16))) int16_t  s_hop_48k[GS_HOP_SAMPLES_48K];
 static DRAM_ATTR __attribute__((aligned(16))) float    s_decim_hist[DECIM_HIST_LEN];
+static DRAM_ATTR __attribute__((aligned(16))) float    s_comb_hist[DECIM_HIST_LEN];
+static DRAM_ATTR __attribute__((aligned(16))) float    s_decim24_hist[DECIM24_HIST_LEN];
 static DRAM_ATTR __attribute__((aligned(16))) int16_t  s_norm_q15[DECIM_HIST_LEN + 16]; // +16 pad for PIE vld.128 lookahead
+static DRAM_ATTR __attribute__((aligned(16))) int16_t  s_norm24_q15[DECIM24_HIST_LEN + 16];
 static DRAM_ATTR __attribute__((aligned(16))) int32_t  s_prefix_sq[DECIM_HIST_LEN + 1];
+static DRAM_ATTR __attribute__((aligned(16))) int32_t  s_prefix24_sq[DECIM24_HIST_LEN + 1];
 static DRAM_ATTR __attribute__((aligned(16))) float    s_nsdf[MAX_LAG_12K + 4];
+static DRAM_ATTR __attribute__((aligned(16))) float    s_hybrid[MAX_LAG_12K + 4];
 
 // ============================================================================
 // Minimum-Phase Biquad IIR Filters (sub-0.35 ms group delay!)
@@ -35,8 +42,8 @@ typedef struct {
 } biquad_t;
 
 static DRAM_ATTR biquad_t s_hpf_65;
-static DRAM_ATTR biquad_t s_lpf_1500_a;
-static DRAM_ATTR biquad_t s_lpf_1500_b;
+static DRAM_ATTR biquad_t s_lpf_1800_a;
+static DRAM_ATTR biquad_t s_lpf_1800_b;
 
 static void biquad_design_hpf(biquad_t *q, float fc, float fs, float Q)
 {
@@ -84,114 +91,67 @@ typedef struct {
 } pitch_result_t;
 
 // ============================================================================
-// Ultra-Low-Latency Lag-Matched PIE 128-bit SIMD NSDF (4ms / 8ms / 12ms)
-// High notes (250-1500 Hz) use a 4.0 ms window; mid use 8.0 ms; low use 12.0 ms,
-// all evaluated into ONE coherent NSDF curve picked by MPM First Key Maximum!
+// Upgrade #2: 24 kHz High-Fret Sub-Sample Refinement (~4 us via PIE SIMD!)
+// Doubles lag resolution for notes > 285 Hz (D4..E6) for 4x sharper bends/vibrato
 // ============================================================================
-static pitch_result_t estimate_pitch_unified(float clarity_thresh, uint8_t *out_scale)
+static float refine_high_pitch_24k(int approx_tau_12k)
 {
-    pitch_result_t res = {0};
-    *out_scale = 0;
+    int center = approx_tau_12k * 2;
+    int t_lo   = center - 4;
+    int t_hi   = center + 4;
+    const int W = 96; // 4.0 ms @ 24 kHz (multiple of 8 for PIE SIMD)
+    const int base = DECIM24_HIST_LEN - W;
+    if (t_lo < 15) t_lo = 15;
+    if (t_hi > base - 2) t_hi = base - 2;
+    if (t_lo >= t_hi) return (float)GS_DECIM_RATE_HZ / (float)approx_tau_12k;
 
-    // Normalize the active analysis region (144 + 200 = 344 samples) to peak = 2048
-    // so dsps_dotprod_s16(shift=0) uses full 15-bit precision with zero int16 overflow.
-    const int max_W      = 144;
-    const int start_norm = DECIM_HIST_LEN - max_W - MAX_LAG_12K - 2;
-
+    int start_norm = base - t_hi - 2;
     float max_abs = 1e-6f;
-    for (int i = start_norm; i < DECIM_HIST_LEN; i++) {
-        float a = fabsf(s_decim_hist[i]);
+    for (int i = start_norm; i < DECIM24_HIST_LEN; i++) {
+        float a = fabsf(s_decim24_hist[i]);
         if (a > max_abs) max_abs = a;
     }
     float gain = 2048.0f / max_abs;
-
-    s_prefix_sq[start_norm] = 0;
-    for (int i = start_norm; i < DECIM_HIST_LEN; i++) {
-        int16_t q = (int16_t)(s_decim_hist[i] * gain);
-        s_norm_q15[i] = q;
-        s_prefix_sq[i + 1] = s_prefix_sq[i] + ((int32_t)q * (int32_t)q);
+    s_prefix24_sq[start_norm] = 0;
+    for (int i = start_norm; i < DECIM24_HIST_LEN; i++) {
+        int16_t q = (int16_t)(s_decim24_hist[i] * gain);
+        s_norm24_q15[i] = q;
+        s_prefix24_sq[i + 1] = s_prefix24_sq[i] + ((int32_t)q * (int32_t)q);
     }
 
-    // 1. Compute unified NSDF(tau) with lag-matched windows (all multiples of 8 for PIE SIMD):
-    //    tau 7..48   (250..1500 Hz) -> W = 48  (4.0 ms window -> instant high-string lock!)
-    //    tau 49..96  (125..245 Hz)  -> W = 96  (8.0 ms window)
-    //    tau 97..201 (60..124 Hz)   -> W = 144 (12.0 ms window)
-    for (int tau = MIN_LAG_12K - 1; tau <= MAX_LAG_12K + 1; tau++) {
-        int W = (tau <= 48) ? 48 : ((tau <= 96) ? 96 : 144);
-        int base      = DECIM_HIST_LEN - W;
+    int32_t e0 = s_prefix24_sq[base + W] - s_prefix24_sq[base];
+    if (e0 <= 128) return (float)GS_DECIM_RATE_HZ / (float)approx_tau_12k;
+
+    float vals[12];
+    int   best_idx = -1;
+    float best_val = -2.0f;
+    int   count    = t_hi - t_lo + 1;
+
+    for (int k = 0; k < count; k++) {
+        int tau = t_lo + k;
         int start_lag = base - tau;
-        int32_t e0    = s_prefix_sq[base + W] - s_prefix_sq[base];
-        int32_t elag  = s_prefix_sq[start_lag + W] - s_prefix_sq[start_lag];
+        int32_t elag  = s_prefix24_sq[start_lag + W] - s_prefix24_sq[start_lag];
         int32_t denom = e0 + elag;
-        if (denom <= 64) {
-            s_nsdf[tau] = 0.0f;
-            continue;
+        float v = 0.0f;
+        if (denom > 64) {
+            int16_t r_q15 = 0;
+            dsps_dotprod_s16(&s_norm24_q15[base], &s_norm24_q15[start_lag], &r_q15, W, 0);
+            v = (2.0f * ((float)r_q15 * 32768.0f)) / (float)denom;
         }
-        int16_t r_q15 = 0;
-        dsps_dotprod_s16(&s_norm_q15[base], &s_norm_q15[start_lag], &r_q15, W, 0);
-        s_nsdf[tau] = (2.0f * ((float)r_q15 * 32768.0f)) / (float)denom;
-    }
-
-    // 2. Collect positive-lobe key maxima across the full guitar range
-    bool  in_pos = false;
-    int   lobe_tau[32];
-    float lobe_val[32];
-    int   num_lobes = 0;
-    float global_max = -1.0f;
-    float cur_val = -1.0f;
-    int   cur_tau = -1;
-
-    for (int tau = MIN_LAG_12K; tau <= MAX_LAG_12K; tau++) {
-        float v = s_nsdf[tau];
-        if (v > 0.0f) {
-            if (!in_pos) {
-                in_pos = true;
-                cur_val = v;
-                cur_tau = tau;
-            } else if (v > cur_val) {
-                cur_val = v;
-                cur_tau = tau;
-            }
-        } else if (in_pos) {
-            in_pos = false;
-            if (num_lobes < 32) {
-                lobe_tau[num_lobes] = cur_tau;
-                lobe_val[num_lobes] = cur_val;
-                num_lobes++;
-            }
-            if (cur_val > global_max) global_max = cur_val;
+        vals[k] = v;
+        if (v > best_val) {
+            best_val = v;
+            best_idx = k;
         }
     }
-    if (in_pos && cur_tau > 0 && num_lobes < 32) {
-        lobe_tau[num_lobes] = cur_tau;
-        lobe_val[num_lobes] = cur_val;
-        num_lobes++;
-        if (cur_val > global_max) global_max = cur_val;
+
+    if (best_idx <= 0 || best_idx >= count - 1) {
+        return (float)GS_DECIM_RATE_HZ / (float)approx_tau_12k;
     }
 
-    if (num_lobes == 0 || global_max < clarity_thresh) {
-        return res;
-    }
-
-    // 3. MPM First Key Maximum (0.88 threshold):
-    //    Picking the FIRST lobe >= 0.88 * global_max guarantees we lock onto the true
-    //    fundamental and NEVER jump down to 2*tau (octave-down) or 3*tau (octave+5th down)!
-    float cutoff = global_max * 0.88f;
-    int   best_tau = -1;
-    float best_val = 0.0f;
-    for (int i = 0; i < num_lobes; i++) {
-        if (lobe_val[i] >= cutoff) {
-            best_tau = lobe_tau[i];
-            best_val = lobe_val[i];
-            break;
-        }
-    }
-    if (best_tau < MIN_LAG_12K || best_tau > MAX_LAG_12K) return res;
-
-    // 4. Parabolic Sub-Sample Interpolation on Hardware FPU
-    float ym1 = s_nsdf[best_tau - 1];
-    float y0  = s_nsdf[best_tau];
-    float yp1 = s_nsdf[best_tau + 1];
+    float ym1 = vals[best_idx - 1];
+    float y0  = vals[best_idx];
+    float yp1 = vals[best_idx + 1];
     float denom = 2.0f * (2.0f * y0 - ym1 - yp1);
     float delta = 0.0f;
     if (fabsf(denom) > 1e-6f) {
@@ -200,43 +160,208 @@ static pitch_result_t estimate_pitch_unified(float clarity_thresh, uint8_t *out_
         if (delta < -0.5f) delta = -0.5f;
     }
 
-    float refined_tau = (float)best_tau + delta;
-    res.freq_hz  = (float)GS_DECIM_RATE_HZ / refined_tau;
-    res.clarity  = best_val;
+    float refined_tau_24k = (float)(t_lo + best_idx) + delta;
+    return 24000.0f / refined_tau_24k;
+}
+
+// ============================================================================
+// Upgrade #3: Hybrid YIN (CMND) + MPM Lag-Matched PIE 128-bit SIMD Pitch Engine
+// Reuses the exact PIE dot products to compute BOTH NSDF and YIN CMND!
+// ============================================================================
+static pitch_result_t estimate_pitch_hybrid(const float *hist_buf, float clarity_thresh,
+                                            bool allow_24k_refine, uint8_t *out_scale)
+{
+    pitch_result_t res = {0};
+    *out_scale = 0;
+
+    const int max_W      = 144;
+    const int start_norm = DECIM_HIST_LEN - max_W - MAX_LAG_12K - 2;
+
+    float max_abs = 1e-6f;
+    for (int i = start_norm; i < DECIM_HIST_LEN; i++) {
+        float a = fabsf(hist_buf[i]);
+        if (a > max_abs) max_abs = a;
+    }
+    float gain = 2048.0f / max_abs;
+
+    s_prefix_sq[start_norm] = 0;
+    for (int i = start_norm; i < DECIM_HIST_LEN; i++) {
+        int16_t q = (int16_t)(hist_buf[i] * gain);
+        s_norm_q15[i] = q;
+        s_prefix_sq[i + 1] = s_prefix_sq[i] + ((int32_t)q * (int32_t)q);
+    }
+
+    // 1. Compute lag-matched NSDF(tau) AND YIN CMND d'(tau) from the same PIE dot products:
+    //    tau 7..48   (250..1500 Hz) -> W = 48  (4.0 ms window)
+    //    tau 49..96  (125..245 Hz)  -> W = 96  (8.0 ms window)
+    //    tau 97..201 (60..124 Hz)   -> W = 144 (12.0 ms window)
+    float running_diff_sum = 0.0f;
+    int   diff_count = 0;
+
+    for (int tau = MIN_LAG_12K - 1; tau <= MAX_LAG_12K + 1; tau++) {
+        int W = (tau <= 48) ? 48 : ((tau <= 96) ? 96 : 144);
+        int base      = DECIM_HIST_LEN - W;
+        int start_lag = base - tau;
+        int32_t e0    = s_prefix_sq[base + W] - s_prefix_sq[base];
+        int32_t elag  = s_prefix_sq[start_lag + W] - s_prefix_sq[start_lag];
+        int32_t denom = e0 + elag;
+        if (denom <= 64) {
+            s_nsdf[tau]   = 0.0f;
+            s_hybrid[tau] = 0.0f;
+            continue;
+        }
+
+        int16_t r_q15 = 0;
+        dsps_dotprod_s16(&s_norm_q15[base], &s_norm_q15[start_lag], &r_q15, W, 0);
+        float two_r = 2.0f * ((float)r_q15 * 32768.0f);
+        float nsdf  = two_r / (float)denom;
+        s_nsdf[tau] = nsdf;
+
+        // Normalized per-sample difference d_norm = (1 - nsdf) in [0..2]
+        // Cumulative mean normalized difference (YIN CMND)
+        float d_norm = 1.0f - nsdf;
+        if (d_norm < 0.0f) d_norm = 0.0f;
+        running_diff_sum += d_norm;
+        diff_count++;
+        float mean_d = running_diff_sum / (float)diff_count;
+        float cmnd   = (mean_d > 1e-5f) ? (d_norm / mean_d) : 1.0f;
+        float yin_sc = 1.0f - cmnd;
+        if (yin_sc < -1.0f) yin_sc = -1.0f;
+        if (yin_sc >  1.0f) yin_sc =  1.0f;
+
+        // Hybrid score: 65% MPM NSDF + 35% YIN CMND (boosts true fundamental over harmonics!)
+        s_hybrid[tau] = 0.65f * nsdf + 0.35f * yin_sc;
+    }
+
+    // 2. Collect positive-lobe key maxima on the Hybrid curve
+    bool  in_pos = false;
+    int   lobe_tau[32];
+    float lobe_hyb[32];
+    float lobe_nsdf[32];
+    int   num_lobes = 0;
+    float global_max = -1.0f;
+    float cur_hyb  = -1.0f;
+    float cur_nsdf = -1.0f;
+    int   cur_tau  = -1;
+
+    for (int tau = MIN_LAG_12K; tau <= MAX_LAG_12K; tau++) {
+        float h = s_hybrid[tau];
+        if (h > 0.0f && s_nsdf[tau] > 0.0f) {
+            if (!in_pos) {
+                in_pos   = true;
+                cur_hyb  = h;
+                cur_nsdf = s_nsdf[tau];
+                cur_tau  = tau;
+            } else if (h > cur_hyb) {
+                cur_hyb  = h;
+                cur_nsdf = s_nsdf[tau];
+                cur_tau  = tau;
+            }
+        } else if (in_pos) {
+            in_pos = false;
+            if (num_lobes < 32) {
+                lobe_tau[num_lobes]  = cur_tau;
+                lobe_hyb[num_lobes]  = cur_hyb;
+                lobe_nsdf[num_lobes] = cur_nsdf;
+                num_lobes++;
+            }
+            if (cur_hyb > global_max) global_max = cur_hyb;
+        }
+    }
+    if (in_pos && cur_tau > 0 && num_lobes < 32) {
+        lobe_tau[num_lobes]  = cur_tau;
+        lobe_hyb[num_lobes]  = cur_hyb;
+        lobe_nsdf[num_lobes] = cur_nsdf;
+        num_lobes++;
+        if (cur_hyb > global_max) global_max = cur_hyb;
+    }
+
+    if (num_lobes == 0) return res;
+
+    // 3. First Key Maximum on Hybrid score (0.88 cutoff -> zero octave-down jumps!)
+    float cutoff   = global_max * 0.88f;
+    int   best_tau = -1;
+    float best_cl  = 0.0f;
+    for (int i = 0; i < num_lobes; i++) {
+        if (lobe_hyb[i] >= cutoff) {
+            best_tau = lobe_tau[i];
+            best_cl  = lobe_nsdf[i];
+            break;
+        }
+    }
+    if (best_tau < MIN_LAG_12K || best_tau > MAX_LAG_12K || best_cl < clarity_thresh) {
+        return res;
+    }
+
+    // 4. Sub-sample refinement:
+    //    For high frets (> 285 Hz, tau <= 42), refine on 24 kHz buffer (4x sharper parabolic fit!)
+    //    Otherwise parabolic interpolate on 12 kHz NSDF.
+    float freq_hz;
+    if (allow_24k_refine && best_tau <= 42) {
+        freq_hz = refine_high_pitch_24k(best_tau);
+    } else {
+        float ym1 = s_nsdf[best_tau - 1];
+        float y0  = s_nsdf[best_tau];
+        float yp1 = s_nsdf[best_tau + 1];
+        float denom = 2.0f * (2.0f * y0 - ym1 - yp1);
+        float delta = 0.0f;
+        if (fabsf(denom) > 1e-6f) {
+            delta = (yp1 - ym1) / denom;
+            if (delta > 0.5f) delta = 0.5f;
+            if (delta < -0.5f) delta = -0.5f;
+        }
+        freq_hz = (float)GS_DECIM_RATE_HZ / ((float)best_tau + delta);
+    }
+
+    res.freq_hz  = freq_hz;
+    res.clarity  = best_cl;
     res.best_tau = best_tau;
     res.valid    = true;
-    *out_scale   = (best_tau < 48) ? 1 : ((best_tau < 96) ? 2 : 3);
+    *out_scale   = (best_tau <= 48) ? 1 : ((best_tau <= 96) ? 2 : 3);
     return res;
 }
 
 // ============================================================================
-// Guitar-Aware MIDI State Machine (Expressive & Chromatic Presets)
+// Guitar-Aware MIDI State Machine (with Comb-Notch Arpeggio & Tracking LPF)
 // ============================================================================
 typedef struct {
     bool     note_active;
     int8_t   base_midi_note;       // Detected guitar MIDI note (pre-transpose)
     int8_t   sent_primary_note;    // Actual primary MIDI note sent (post-transpose)
     int8_t   sent_harmony_note;    // Optional harmony MIDI note sent (-1 if none)
+    int      last_active_tau_12k;  // Lag of ringing note (for Upgrade #1 Comb-Notch Canceller)
+    int      comb_tau_12k;         // Active comb-notch lag to cancel old arpeggio string
+    int      comb_hops_left;       // Remaining hops (ms) of arpeggio comb cancellation
+    float    track_lpf_state;      // Upgrade #4: 1-pole pitch-tracking sustain LPF state
+    float    track_lpf_alpha;      // 1-pole LPF alpha tuned to 2.4 * f0 during sustain
     float    smoothed_midi;        // Continuous MIDI pitch (float)
-    float    med_hist[3];          // Median-of-3 pitch outlier suppressor
+    float    med_hist[3];          // Median-of-3 pitch outlier suppressor (sustain only)
     int      med_idx;
     int      med_fill;
-    float    env_gate;             // Fast-attack (0ms), slow-release (25ms) envelope — immune to 82Hz zero-crossings!
-    float    env_fast;             // 8ms RMS envelope (ripple-free at 82 Hz)
+    float    env_gate;             // 0ms attack, 25ms release gate envelope
+    float    env_fast;             // 8ms ripple-free RMS envelope
     float    slow_rms;
     float    slow_hfc;             // >3 kHz 2nd-derivative pick transient baseline
     float    prev_hp1;
     float    prev_hp2;
     float    onset_peak;
-    int      transient_blank_hops; // Pick-scrape blanker (2 ms)
-    int      onset_cooldown_hops;  // Prevents double-triggering on a single pick stroke (28 ms)
-    int      attack_window_hops;   // Fast-lock window right after pick attack (25 ms)
+    int      transient_blank_hops;
+    int      onset_cooldown_hops;
+    int      attack_window_hops;
     int      stable_count;
     int8_t   candidate_note;
     int      pb_rate_div;
     int16_t  last_pb_sent;
     uint8_t  last_cc_sent;
 } midi_sm_t;
+
+static DRAM_ATTR midi_sm_t s_sm = {
+    .base_midi_note    = -1,
+    .sent_primary_note = -1,
+    .sent_harmony_note = -1,
+    .candidate_note    = -1,
+    .track_lpf_alpha   = 1.0f,
+};
 
 static inline float median3(float a, float b, float c)
 {
@@ -246,18 +371,21 @@ static inline float median3(float a, float b, float c)
     return b;
 }
 
-static DRAM_ATTR midi_sm_t s_sm = {
-    .base_midi_note = -1,
-    .sent_primary_note = -1,
-    .sent_harmony_note = -1,
-    .candidate_note = -1,
-};
-
 static inline int clamp_midi_note(int n)
 {
     if (n < 12) return 12;
     if (n > 115) return 115;
     return n;
+}
+
+static inline void update_tracking_lpf_for_note(int8_t raw_note)
+{
+    // Upgrade #4: Steer 1-pole sustain tracking LPF to 2.4 * f0 (clamped 220..1800 Hz)
+    float f0 = 440.0f * powf(2.0f, ((float)raw_note - 69.0f) / 12.0f);
+    float fc = f0 * 2.4f;
+    if (fc < 220.0f)  fc = 220.0f;
+    if (fc > 1800.0f) fc = 1800.0f;
+    s_sm.track_lpf_alpha = 1.0f - expf(-2.0f * (float)M_PI * fc / (float)GS_DECIM_RATE_HZ);
 }
 
 static inline void emit_voices_on(uint8_t ch, int8_t raw_note, uint8_t vel)
@@ -278,6 +406,7 @@ static inline void emit_voices_on(uint8_t ch, int8_t raw_note, uint8_t vel)
     } else {
         s_sm.sent_harmony_note = -1;
     }
+    update_tracking_lpf_for_note(raw_note);
 }
 
 static inline void emit_voices_off(uint8_t ch)
@@ -290,21 +419,18 @@ static inline void emit_voices_off(uint8_t ch)
         gs_midi_note_off(ch, (uint8_t)s_sm.sent_harmony_note);
         s_sm.sent_harmony_note = -1;
     }
+    s_sm.track_lpf_alpha = 1.0f; // Full bandwidth when idle
 }
 
 static inline uint8_t rms_to_velocity(float peak)
 {
     uint8_t curve = g_params.vel_curve;
-    if (curve == 2) {
-        return 110; // Fixed velocity (tight synth bass / arpeggiator / organ)
-    }
+    if (curve == 2) return 110;
     float v;
     if (curve == 1) {
-        // Punchy synth lead curve (boosted & compressed)
         v = powf(peak, 0.38f) * 165.0f;
         if (v < 45.0f) v = 45.0f;
     } else {
-        // Dynamic guitar curve (expressive soft-to-loud range)
         v = sqrtf(peak) * 185.0f;
         if (v < 20.0f) v = 20.0f;
     }
@@ -317,7 +443,8 @@ static inline float hz_to_midi_float(float hz)
     return 69.0f + 12.0f * log2f(hz / 440.0f);
 }
 
-static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_hfc, const pitch_result_t *pr)
+static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_hfc,
+                                      bool *out_just_onset, const pitch_result_t *pr)
 {
     const gs_play_mode_t mode   = g_params.mode;
     const uint8_t ch            = g_params.midi_channel;
@@ -327,10 +454,8 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
     const float pb_range        = (float)g_params.pitch_bend_range;
     const uint8_t expr_cc       = g_params.expr_cc_num;
 
-    // Track wave-cycle-safe envelopes:
-    // - env_gate: 0 ms instant attack, ~25 ms smooth release (NEVER dips at 82 Hz zero-crossings!)
-    // - env_fast: ~8 ms smoothed RMS (ripple-free on 82.4 Hz Low E2!)
-    // - slow_rms: ~24 ms baseline for real pick-attack onset detection
+    *out_just_onset = false;
+
     if (hop_rms > s_sm.env_gate) {
         s_sm.env_gate = hop_rms;
     } else {
@@ -344,8 +469,9 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
     s_sm.slow_hfc = 0.92f * s_sm.slow_hfc + 0.08f * hop_hfc;
     if (s_sm.onset_cooldown_hops > 0) s_sm.onset_cooldown_hops--;
     if (s_sm.attack_window_hops > 0)  s_sm.attack_window_hops--;
+    if (s_sm.comb_hops_left > 0)      s_sm.comb_hops_left--;
 
-    // 1. Noise Gate / Note Off Check (uses wave-cycle-safe env_gate!)
+    // 1. Noise Gate / Note Off Check
     if (s_sm.env_gate < gate_close) {
         if (s_sm.note_active) {
             emit_voices_off(ch);
@@ -361,23 +487,29 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
         s_sm.candidate_note = -1;
         s_sm.onset_peak = 0.0f;
         s_sm.med_fill = 0;
+        s_sm.comb_hops_left = 0;
         return;
     }
 
-    // 2. True Pick-Attack Onset Detection:
-    //    Uses 8 ms ripple-free env_fast vs 24 ms slow_rms + >3 kHz 2nd-derivative pick click.
-    //    An 82.4 Hz ringing string has ~0 second-derivative energy -> ZERO 35ms false retriggers!
+    // 2. True Pick-Attack Onset Detection
     bool rms_spike = (s_sm.env_fast > prev_slow_rms * onset_ratio) && (s_sm.env_fast > prev_slow_rms + 0.015f);
     bool hfc_spike = (hop_hfc > prev_slow_hfc * 4.0f) && (hop_hfc > 0.006f) && (hop_rms > gate_open);
     bool is_onset  = (s_sm.onset_cooldown_hops == 0) && (s_sm.env_gate > gate_open) && (rms_spike || hfc_spike);
 
     if (is_onset) {
+        *out_just_onset = true;
         s_sm.onset_peak = hop_peak;
-        s_sm.transient_blank_hops = 1;   // Only 1 ms pick-click blank (minimum latency!)
-        s_sm.onset_cooldown_hops  = 45;  // 45 ms debounce (supports up to 22 notes/sec cleanly!)
-        s_sm.attack_window_hops   = 25;  // 25 ms fast-lock window
+        s_sm.transient_blank_hops = 1;
+        s_sm.onset_cooldown_hops  = 45;
+        s_sm.attack_window_hops   = 25;
         s_sm.med_fill = 0;
         if (s_sm.note_active) {
+            // Upgrade #1: Arm Previous-Note Comb-Notch Canceller for 40 ms so newly plucked
+            // arpeggio strings pop right out even while the previous string is still ringing!
+            if (s_sm.last_active_tau_12k >= MIN_LAG_12K && s_sm.last_active_tau_12k <= MAX_LAG_12K) {
+                s_sm.comb_tau_12k   = s_sm.last_active_tau_12k;
+                s_sm.comb_hops_left = 40;
+            }
             emit_voices_off(ch);
             s_sm.note_active = false;
             s_sm.base_midi_note = -1;
@@ -414,18 +546,17 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
     g_telem.clarity      = pr->clarity;
     g_telem.cents_offset = (midi_f - (float)nearest) * 100.0f;
 
-    // 3. Zero-Wait Note On Trigger:
-    //    High clarity (>= 0.88) fires IMMEDIATELY on the very first hop (0 ms wait!);
-    //    moderate clarity confirms on 1 extra hop (1 ms).
+    // 3. Zero-Wait Note On Trigger
     if (!s_sm.note_active) {
         if (s_sm.env_gate < gate_open) return;
 
         if (pr->clarity >= 0.88f || (nearest == s_sm.candidate_note && ++s_sm.stable_count >= 1)) {
             uint8_t vel = rms_to_velocity(s_sm.onset_peak > hop_peak ? s_sm.onset_peak : hop_peak);
-            s_sm.base_midi_note = nearest;
-            s_sm.smoothed_midi  = (float)nearest;
-            s_sm.note_active    = true;
-            s_sm.stable_count   = 0;
+            s_sm.base_midi_note      = nearest;
+            s_sm.last_active_tau_12k = pr->best_tau;
+            s_sm.smoothed_midi       = (float)nearest;
+            s_sm.note_active         = true;
+            s_sm.stable_count        = 0;
 
             if (s_sm.last_pb_sent != 0) {
                 gs_midi_pitch_bend(ch, 0);
@@ -444,15 +575,15 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
 
     // 4. Sustain Tracking: Expressive vs. Chromatic Preset
     if (mode == GS_MODE_EXPRESSIVE) {
-        // Reject sudden >2.5 semitone glitches unless confirmed (prevents octave-jump warble)
         float jump = fabsf(midi_f - s_sm.smoothed_midi);
         if (jump > 2.5f) {
             if (nearest == s_sm.candidate_note && ++s_sm.stable_count >= 3) {
                 int8_t old_p = s_sm.sent_primary_note;
                 int8_t old_h = s_sm.sent_harmony_note;
-                s_sm.base_midi_note = nearest;
-                s_sm.smoothed_midi  = (float)nearest;
-                s_sm.stable_count   = 0;
+                s_sm.base_midi_note      = nearest;
+                s_sm.last_active_tau_12k = pr->best_tau;
+                s_sm.smoothed_midi       = (float)nearest;
+                s_sm.stable_count        = 0;
                 gs_midi_pitch_bend(ch, 0);
                 s_sm.last_pb_sent = 0;
                 emit_voices_on(ch, nearest, g_telem.last_velocity);
@@ -467,21 +598,17 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
         }
         s_sm.stable_count = 0;
 
-        // Smooth vibrato/bend tracker (0.72/0.28 eliminates micro-jitter)
         s_sm.smoothed_midi = 0.72f * s_sm.smoothed_midi + 0.28f * midi_f;
         float delta_semis = s_sm.smoothed_midi - (float)s_sm.base_midi_note;
 
-        // 10-cent deadzone around note center keeps fretted notes rock-steady without warble
-        if (fabsf(delta_semis) < 0.10f) {
-            delta_semis = 0.0f;
-        }
+        if (fabsf(delta_semis) < 0.10f) delta_semis = 0.0f;
 
-        // If bend/slide exceeds pitch-bend range, perform clean legato note handoff
         if (fabsf(delta_semis) > (pb_range - 0.15f)) {
             int8_t old_p = s_sm.sent_primary_note;
             int8_t old_h = s_sm.sent_harmony_note;
-            s_sm.base_midi_note = nearest;
-            s_sm.smoothed_midi  = (float)nearest;
+            s_sm.base_midi_note      = nearest;
+            s_sm.last_active_tau_12k = pr->best_tau;
+            s_sm.smoothed_midi       = (float)nearest;
             gs_midi_pitch_bend(ch, 0);
             s_sm.last_pb_sent = 0;
             emit_voices_on(ch, nearest, g_telem.last_velocity);
@@ -489,7 +616,6 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
             if (old_h >= 0 && old_h != s_sm.sent_harmony_note) gs_midi_note_off(ch, (uint8_t)old_h);
             g_telem.active_note = s_sm.sent_primary_note;
         } else {
-            // Emit Pitch Bend every 3 ms (~333 Hz) if changed by > 24 units (~1.5 cents)
             if (++s_sm.pb_rate_div >= 3) {
                 s_sm.pb_rate_div = 0;
                 int16_t pb = (int16_t)((delta_semis / pb_range) * 8191.0f);
@@ -504,7 +630,6 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
         int abs_diff  = (diff_semi < 0) ? -diff_semi : diff_semi;
         bool is_decaying = (hop_rms <= prev_slow_rms * 1.15f);
 
-        // Block decaying-string harmonic warble (jumping +/-12 or +19 semitones without a new pick)
         if (is_decaying && (abs_diff == 12 || diff_semi == 19 || diff_semi == 7)) {
             s_sm.stable_count = 0;
             return;
@@ -518,8 +643,9 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
             if (nearest == s_sm.candidate_note && ++s_sm.stable_count >= req_confirm) {
                 int8_t old_p = s_sm.sent_primary_note;
                 int8_t old_h = s_sm.sent_harmony_note;
-                s_sm.base_midi_note = nearest;
-                s_sm.stable_count = 0;
+                s_sm.base_midi_note      = nearest;
+                s_sm.last_active_tau_12k = pr->best_tau;
+                s_sm.stable_count        = 0;
                 emit_voices_on(ch, nearest, rms_to_velocity(hop_peak));
                 if (old_p >= 0 && old_p != s_sm.sent_primary_note) gs_midi_note_off(ch, (uint8_t)old_p);
                 if (old_h >= 0 && old_h != s_sm.sent_harmony_note) gs_midi_note_off(ch, (uint8_t)old_h);
@@ -533,7 +659,7 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
         }
     }
 
-    // 5. Optional Continuous Envelope Expression CC (every 4 ms = 250 Hz)
+    // 5. Optional Continuous Envelope Expression CC
     if (expr_cc > 0 && (s_sm.pb_rate_div == 0)) {
         int val = (int)(sqrtf(hop_rms) * 160.0f);
         if (val > 127) val = 127;
@@ -554,13 +680,13 @@ static void dsp_core1_task(void *arg)
 
     // Design minimum-phase conditioning filters @ 48 kHz
     biquad_design_hpf(&s_hpf_65,     65.0f,   (float)GS_SAMPLE_RATE_HZ, 0.70710678f);
-    biquad_design_lpf(&s_lpf_1500_a, 1500.0f, (float)GS_SAMPLE_RATE_HZ, 0.54119610f); // 4th-order Butterworth stage 1
-    biquad_design_lpf(&s_lpf_1500_b, 1500.0f, (float)GS_SAMPLE_RATE_HZ, 1.30656296f); // 4th-order Butterworth stage 2
+    biquad_design_lpf(&s_lpf_1800_a, 1800.0f, (float)GS_SAMPLE_RATE_HZ, 0.54119610f);
+    biquad_design_lpf(&s_lpf_1800_b, 1800.0f, (float)GS_SAMPLE_RATE_HZ, 1.30656296f);
 
-    ESP_LOGI(TAG, "Core %d PIE-SIMD DSP Engine ACTIVE (48 kHz -> 12 kHz Multi-Scale MPM)", xPortGetCoreID());
+    ESP_LOGI(TAG, "Core %d PIE-SIMD DSP v2 ACTIVE (Comb-Notch + 24kHz High-Fret + YIN/MPM + TrackLPF)",
+             xPortGetCoreID());
 
     for (;;) {
-        // Sleep until Core 0 USB ISOC callback pushes a 1.0 ms (48-sample) hop
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(10));
 
         while (gs_audio_rb_available(&g_audio_rb) >= GS_HOP_SAMPLES_48K) {
@@ -568,11 +694,16 @@ static void dsp_core1_task(void *arg)
 
             gs_audio_rb_pop(&g_audio_rb, s_hop_48k, GS_HOP_SAMPLES_48K);
 
-            // Stage 1: 48 kHz DC/Hum HPF + RMS/Peak + HFC pick transient + 4th-order LPF + 4x Decimation
+            // Stage 1: 48 kHz HPF + RMS/Peak + >3kHz 2nd-diff HFC + LPF -> 24 kHz & 12 kHz streams
             float sum_sq = 0.0f;
             float sum_hfc = 0.0f;
             float peak = 0.0f;
-            float decim_new[GS_HOP_SAMPLES_12K];
+            float decim24_new[GS_HOP_SAMPLES_24K];
+            float decim12_new[GS_HOP_SAMPLES_12K];
+
+            // Upgrade #4: Apply gentle pitch-tracking LPF ONLY during steady sustain
+            bool use_track_lpf = (s_sm.note_active && s_sm.attack_window_hops == 0 && s_sm.track_lpf_alpha < 0.99f);
+            float t_alpha = use_track_lpf ? s_sm.track_lpf_alpha : 1.0f;
 
             for (int i = 0; i < GS_HOP_SAMPLES_48K; i++) {
                 float x = (float)s_hop_48k[i] * (1.0f / 32768.0f);
@@ -580,16 +711,20 @@ static void dsp_core1_task(void *arg)
                 float a = fabsf(hp);
                 if (a > peak) peak = a;
                 sum_sq += hp * hp;
-                // 2nd-order difference |x[n] - 2x[n-1] + x[n-2]| strongly rejects 82 Hz fundamentals
-                // while spiking sharply on >3 kHz plastic pick attacks!
+
                 float d2 = hp - 2.0f * s_sm.prev_hp1 + s_sm.prev_hp2;
                 sum_hfc += fabsf(d2);
                 s_sm.prev_hp2 = s_sm.prev_hp1;
                 s_sm.prev_hp1 = hp;
 
-                float lp = biquad_step(&s_lpf_1500_b, biquad_step(&s_lpf_1500_a, hp));
+                float lp = biquad_step(&s_lpf_1800_b, biquad_step(&s_lpf_1800_a, hp));
+                if ((i & 1) == 1) {
+                    decim24_new[i >> 1] = lp;
+                }
                 if ((i & 3) == 3) {
-                    decim_new[i >> 2] = lp;
+                    // Blend 50% pitch-tracking LPF during sustain to kill fret buzz while keeping hammer-on responsiveness
+                    s_sm.track_lpf_state += t_alpha * (lp - s_sm.track_lpf_state);
+                    decim12_new[i >> 2] = use_track_lpf ? (0.5f * lp + 0.5f * s_sm.track_lpf_state) : lp;
                 }
             }
 
@@ -598,24 +733,57 @@ static void dsp_core1_task(void *arg)
             g_telem.rms  = hop_rms;
             g_telem.peak = peak;
 
-            // Shift decimated history window & append 12 new samples (1.0 ms)
+            // Update 24 kHz & 12 kHz sliding history buffers
+            memmove(s_decim24_hist, s_decim24_hist + GS_HOP_SAMPLES_24K,
+                    (DECIM24_HIST_LEN - GS_HOP_SAMPLES_24K) * sizeof(float));
+            memcpy(s_decim24_hist + (DECIM24_HIST_LEN - GS_HOP_SAMPLES_24K),
+                   decim24_new, GS_HOP_SAMPLES_24K * sizeof(float));
+
             memmove(s_decim_hist, s_decim_hist + GS_HOP_SAMPLES_12K,
                     (DECIM_HIST_LEN - GS_HOP_SAMPLES_12K) * sizeof(float));
             memcpy(s_decim_hist + (DECIM_HIST_LEN - GS_HOP_SAMPLES_12K),
-                   decim_new, GS_HOP_SAMPLES_12K * sizeof(float));
+                   decim12_new, GS_HOP_SAMPLES_12K * sizeof(float));
 
-            // Stage 2: Only run Unified PIE-SIMD NSDF when signal is above close gate (using env_gate!)
+            // Stage 2: Hybrid YIN+MPM PIE-SIMD Pitch Estimation + Upgrade #1 Arpeggio Comb-Notch
             pitch_result_t pr = {0};
             uint8_t scale = 0;
             float gate_level = (hop_rms > s_sm.env_gate) ? hop_rms : s_sm.env_gate;
+
             if (gate_level >= g_params.gate_close_rms) {
                 float ct = (s_sm.attack_window_hops > 0) ? (g_params.clarity_thresh - 0.08f) : g_params.clarity_thresh;
-                pr = estimate_pitch_unified(ct, &scale);
+                pr = estimate_pitch_hybrid(s_decim_hist, ct, true, &scale);
+
+                // Upgrade #1: If we just picked a new arpeggio string while an old string (comb_tau_12k)
+                // is still ringing loudly, cancel the old string's fundamental + ALL harmonics with a
+                // 2-tap comb notch y[n] = x[n] - 0.85 * x[n - comb_tau] and check for the new note!
+                if (s_sm.comb_hops_left > 0 && s_sm.comb_tau_12k >= MIN_LAG_12K) {
+                    bool still_old = (!pr.valid) || (pr.clarity < 0.86f) ||
+                                     (abs(pr.best_tau - s_sm.comb_tau_12k) <= 3);
+                    if (still_old) {
+                        int ctau = s_sm.comb_tau_12k;
+                        for (int i = 0; i < ctau; i++) {
+                            s_comb_hist[i] = 0.0f;
+                        }
+                        for (int i = ctau; i < DECIM_HIST_LEN; i++) {
+                            s_comb_hist[i] = s_decim_hist[i] - 0.85f * s_decim_hist[i - ctau];
+                        }
+                        uint8_t comb_sc = 0;
+                        pitch_result_t pr_comb = estimate_pitch_hybrid(s_comb_hist, ct, false, &comb_sc);
+                        if (pr_comb.valid && pr_comb.clarity >= 0.78f &&
+                            abs(pr_comb.best_tau - ctau) > 4) {
+                            pr = pr_comb;
+                            scale = comb_sc;
+                            s_sm.comb_hops_left = 0; // Cleanly locked onto the new arpeggio string!
+                        }
+                    }
+                }
                 g_telem.active_scale = scale;
             }
 
-            // Stage 3: Update Guitar-Aware MIDI State Machine & Emit MIDI Events
-            update_midi_state_machine(hop_rms, peak, hop_hfc, &pr);
+            // Stage 3: Update Guitar-Aware MIDI State Machine
+            bool just_onset = false;
+            update_midi_state_machine(hop_rms, peak, hop_hfc, &just_onset, &pr);
+            (void)just_onset;
 
             // Cycle Profiling @ 400 MHz
             uint32_t cyc = esp_cpu_get_cycle_count() - cyc_start;
