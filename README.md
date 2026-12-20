@@ -3,6 +3,7 @@
 # GuitarSynth — Ultra-Low-Latency Guitar-to-MIDI Synthesizer Controller
 
 [![Documentation](https://img.shields.io/badge/Docs-GitHub%20Pages-38bdf8?style=for-the-badge)](https://narioinc.github.io/GuitarSynth/)
+[![Latest Firmware Release](https://img.shields.io/github/v/release/narioinc/GuitarSynth?label=Firmware%20Release&color=22c55e&style=for-the-badge)](https://github.com/narioinc/GuitarSynth/releases/latest)
 
 An ultra-low-latency (`< 4 ms`) hardware **Guitar-to-MIDI** converter built on the **Waveshare ESP32-P4-WIFI6-DEV-KIT** (ESP32-P4 rev v3.1 + onboard ESP32-C6 Wi-Fi 6 coprocessor), accepting 48 kHz dry guitar audio over USB 2.0 High-Speed (e.g., **NUX Mighty Plug Pro**) and enumerating as a class-compliant **USB MIDI** device to drive software synthesizers (**Surge XT**, **Vital**, **Dexed**, DAWs) and hardware synths.
 

@@ -1,0 +1,102 @@
+name: Build & Release Firmware (ESP32-P4 + ESP32-C6)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: firmware-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-firmware:
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:v6.1.1
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure git safe directory & compute build version
+        id: ver
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          VERSION="v1.0.${GITHUB_RUN_NUMBER}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Building GuitarSynth Firmware ${VERSION} (commit ${GITHUB_SHA::7})"
+
+      - name: Build ESP32-P4 Firmware
+        run: |
+          . /opt/esp/idf/export.sh
+          idf.py -DPROJECT_VER="${{ steps.ver.outputs.version }}" set-target esp32p4
+          idf.py -DPROJECT_VER="${{ steps.ver.outputs.version }}" build
+          idf.py merge-bin -o build/guitarsynth-esp32p4-${{ steps.ver.outputs.version }}-merged.bin
+
+      - name: Build ESP32-C6 Firmware
+        working-directory: c6_firmware
+        run: |
+          . /opt/esp/idf/export.sh
+          idf.py -DPROJECT_VER="${{ steps.ver.outputs.version }}" set-target esp32c6
+          idf.py -DPROJECT_VER="${{ steps.ver.outputs.version }}" build
+          idf.py merge-bin -o build/guitarsynth-esp32c6-${{ steps.ver.outputs.version }}-merged.bin
+
+      - name: Package Release Artifacts
+        run: |
+          VERSION="${{ steps.ver.outputs.version }}"
+          mkdir -p release_assets
+          cp "build/guitar_synth_midi.bin" "release_assets/guitarsynth-esp32p4-${VERSION}-app.bin"
+          cp "build/guitarsynth-esp32p4-${VERSION}-merged.bin" "release_assets/guitarsynth-esp32p4-${VERSION}-merged.bin"
+          cp "c6_firmware/build/guitarsynth_c6.bin" "release_assets/guitarsynth-esp32c6-${VERSION}-ota.bin"
+          cp "c6_firmware/build/guitarsynth-esp32c6-${VERSION}-merged.bin" "release_assets/guitarsynth-esp32c6-${VERSION}-merged.bin"
+          (cd release_assets && sha256sum *.bin > SHA256SUMS.txt)
+          ls -lh release_assets
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: guitarsynth-firmware-${{ steps.ver.outputs.version }}
+          path: release_assets/*
+
+  publish-release:
+    needs: build-firmware
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Build Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: guitarsynth-firmware-${{ needs.build-firmware.outputs.version }}
+          path: release_assets
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.build-firmware.outputs.version }}
+        run: |
+          cat > release_notes.md << EOF
+          ## GuitarSynth Firmware ${VERSION}
+
+          Automated dual-chipset build from commit \`${GITHUB_SHA::7}\` (ESP-IDF v6.1.1).
+
+          ### Included Binaries
+          | File | Target | Usage |
+          |---|---|---|
+          | \`guitarsynth-esp32p4-${VERSION}-merged.bin\` | **ESP32-P4** | Full flash image (\`esptool --chip esp32p4 write-flash 0x0 ...\`) |
+          | \`guitarsynth-esp32p4-${VERSION}-app.bin\` | **ESP32-P4** | App-only image (offset \`0x10000\`) |
+          | \`guitarsynth-esp32c6-${VERSION}-ota.bin\` | **ESP32-C6** | **Wireless OTA** — upload directly in \`http://guitarsynth.local\` or via \`curl -X POST --data-binary @... http://guitarsynth.local/api/ota/c6\` |
+          | \`guitarsynth-esp32c6-${VERSION}-merged.bin\` | **ESP32-C6** | Full initial flash image (\`esptool --chip esp32c6 write-flash 0x0 ...\`) |
+          | \`SHA256SUMS.txt\` | Checksums | SHA-256 verification hashes |
+
+          > **Note:** When upgrading across protocol updates, flash **both** the ESP32-C6 OTA image and the ESP32-P4 firmware together.
+          EOF
+
+          gh release create "${VERSION}" release_assets/* \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "GuitarSynth Firmware ${VERSION}" \
+            --notes-file release_notes.md \
+            --target "${GITHUB_SHA}"
