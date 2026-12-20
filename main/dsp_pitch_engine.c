@@ -22,7 +22,7 @@ static const char *TAG = "dsp_pie";
 
 static DRAM_ATTR __attribute__((aligned(16))) int16_t  s_hop_48k[GS_HOP_SAMPLES_48K];
 static DRAM_ATTR __attribute__((aligned(16))) float    s_decim_hist[DECIM_HIST_LEN];
-static DRAM_ATTR __attribute__((aligned(16))) int16_t  s_norm_q15[DECIM_HIST_LEN];
+static DRAM_ATTR __attribute__((aligned(16))) int16_t  s_norm_q15[DECIM_HIST_LEN + 16]; // +16 pad for PIE vld.128 lookahead
 static DRAM_ATTR __attribute__((aligned(16))) int32_t  s_prefix_sq[DECIM_HIST_LEN + 1];
 static DRAM_ATTR __attribute__((aligned(16))) float    s_nsdf[MAX_LAG_12K + 4];
 
@@ -283,15 +283,26 @@ typedef struct {
     bool     note_active;
     int8_t   base_midi_note;       // Note sent in Note On
     float    smoothed_midi;        // Continuous MIDI pitch (float)
+    float    med_hist[3];          // Median-of-3 pitch outlier suppressor
+    int      med_idx;
+    int      med_fill;
     float    slow_rms;
     float    onset_peak;
-    int      transient_blank_hops; // Pick-scrape blanker (~2 ms)
+    int      transient_blank_hops; // Pick-scrape blanker (~3 ms)
     int      stable_count;
     int8_t   candidate_note;
     int      pb_rate_div;
     int16_t  last_pb_sent;
     uint8_t  last_cc_sent;
 } midi_sm_t;
+
+static inline float median3(float a, float b, float c)
+{
+    if (a > b) { float t = a; a = b; b = t; }
+    if (b > c) { float t = b; b = c; c = t; }
+    if (a > b) { float t = a; a = b; b = t; }
+    return b;
+}
 
 static DRAM_ATTR midi_sm_t s_sm = { .base_midi_note = -1, .candidate_note = -1 };
 
@@ -338,14 +349,16 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, const pitch
         s_sm.stable_count = 0;
         s_sm.candidate_note = -1;
         s_sm.onset_peak = 0.0f;
+        s_sm.med_fill = 0;
         return;
     }
 
     // 2. Pick Attack / Onset Detection (< 1 ms)
-    bool is_onset = (hop_rms > gate_open) && (hop_rms > prev_slow * onset_ratio) && (hop_rms > prev_slow + 0.008f);
+    bool is_onset = (hop_rms > gate_open) && (hop_rms > prev_slow * onset_ratio) && (hop_rms > prev_slow + 0.012f);
     if (is_onset) {
         s_sm.onset_peak = hop_peak;
-        s_sm.transient_blank_hops = 2; // Skip 2 ms of broadband pick click
+        s_sm.transient_blank_hops = 3; // Skip 3 ms of broadband pick click
+        s_sm.med_fill = 0;
         if (s_sm.note_active) {
             // Re-pluck! Prepare clean retrigger on next stable pitch lock
             gs_midi_note_off(ch, (uint8_t)s_sm.base_midi_note);
@@ -367,7 +380,16 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, const pitch
         return;
     }
 
-    float midi_f = hz_to_midi_float(pr->freq_hz);
+    float raw_midi_f = hz_to_midi_float(pr->freq_hz);
+
+    // Median-of-3 pitch filter: eliminates single-hop octave/harmonic warble
+    s_sm.med_hist[s_sm.med_idx] = raw_midi_f;
+    s_sm.med_idx = (s_sm.med_idx + 1) % 3;
+    if (s_sm.med_fill < 3) s_sm.med_fill++;
+    float midi_f = (s_sm.med_fill == 3)
+        ? median3(s_sm.med_hist[0], s_sm.med_hist[1], s_sm.med_hist[2])
+        : raw_midi_f;
+
     int8_t nearest = (int8_t)lroundf(midi_f);
     if (nearest < 28 || nearest > 96) return;
 
@@ -379,26 +401,17 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, const pitch
     if (!s_sm.note_active) {
         if (hop_rms < gate_open) return;
 
-        // High clarity (>0.91) fires IMMEDIATELY (0 extra hop delay!);
-        // moderate clarity requires 2 consecutive matching hops to prevent false glitches.
-        if (pr->clarity >= 0.91f || (nearest == s_sm.candidate_note && ++s_sm.stable_count >= 1)) {
+        // Require 2 consecutive matching hops (1 ms) to prevent any transient misfire
+        if (nearest == s_sm.candidate_note && ++s_sm.stable_count >= 1) {
             uint8_t vel = rms_to_velocity(s_sm.onset_peak > hop_peak ? s_sm.onset_peak : hop_peak);
             s_sm.base_midi_note = nearest;
-            s_sm.smoothed_midi  = midi_f;
+            s_sm.smoothed_midi  = (float)nearest;
             s_sm.note_active    = true;
             s_sm.stable_count   = 0;
 
-            if (mode == GS_MODE_EXPRESSIVE) {
-                // Pre-align pitch bend to exact microtonal offset before Note On
-                float semis = midi_f - (float)nearest;
-                int16_t pb = (int16_t)((semis / pb_range) * 8191.0f);
-                gs_midi_pitch_bend(ch, pb);
-                s_sm.last_pb_sent = pb;
-            } else {
-                if (s_sm.last_pb_sent != 0) {
-                    gs_midi_pitch_bend(ch, 0);
-                    s_sm.last_pb_sent = 0;
-                }
+            if (s_sm.last_pb_sent != 0) {
+                gs_midi_pitch_bend(ch, 0);
+                s_sm.last_pb_sent = 0;
             }
 
             gs_midi_note_on(ch, (uint8_t)nearest, vel);
@@ -413,25 +426,53 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, const pitch
 
     // 4. Sustain Tracking: Expressive vs. Chromatic Preset
     if (mode == GS_MODE_EXPRESSIVE) {
-        // Light exponential smoothing for ultra-responsive bends & vibrato
-        s_sm.smoothed_midi = 0.55f * s_sm.smoothed_midi + 0.45f * midi_f;
+        // Reject sudden >2.5 semitone glitches unless confirmed (prevents octave-jump warble)
+        float jump = fabsf(midi_f - s_sm.smoothed_midi);
+        if (jump > 2.5f) {
+            if (nearest == s_sm.candidate_note && ++s_sm.stable_count >= 3) {
+                // Genuine large jump / slide -> clean legato note switch
+                int8_t old_note = s_sm.base_midi_note;
+                s_sm.base_midi_note = nearest;
+                s_sm.smoothed_midi  = (float)nearest;
+                s_sm.stable_count   = 0;
+                gs_midi_pitch_bend(ch, 0);
+                s_sm.last_pb_sent = 0;
+                gs_midi_note_on(ch, (uint8_t)nearest, g_telem.last_velocity);
+                gs_midi_note_off(ch, (uint8_t)old_note);
+                g_telem.active_note = nearest;
+            } else {
+                s_sm.candidate_note = nearest;
+                s_sm.stable_count = 0;
+            }
+            return;
+        }
+        s_sm.stable_count = 0;
+
+        // Smooth vibrato/bend tracker (0.72/0.28 eliminates micro-jitter)
+        s_sm.smoothed_midi = 0.72f * s_sm.smoothed_midi + 0.28f * midi_f;
         float delta_semis = s_sm.smoothed_midi - (float)s_sm.base_midi_note;
 
-        // If slide exceeds pitch-bend range, perform clean legato note handoff
-        if (fabsf(delta_semis) > (pb_range - 0.5f)) {
+        // 10-cent deadzone around note center keeps fretted notes rock-steady without warble
+        if (fabsf(delta_semis) < 0.10f) {
+            delta_semis = 0.0f;
+        }
+
+        // If bend/slide exceeds pitch-bend range, perform clean legato note handoff
+        if (fabsf(delta_semis) > (pb_range - 0.15f)) {
             int8_t old_note = s_sm.base_midi_note;
             s_sm.base_midi_note = nearest;
+            s_sm.smoothed_midi  = (float)nearest;
             gs_midi_pitch_bend(ch, 0);
             s_sm.last_pb_sent = 0;
             gs_midi_note_on(ch, (uint8_t)nearest, g_telem.last_velocity);
             gs_midi_note_off(ch, (uint8_t)old_note);
             g_telem.active_note = nearest;
         } else {
-            // Emit Pitch Bend every 2 ms (500 Hz) if changed by > 8 units (~1.5 cents)
-            if (++s_sm.pb_rate_div >= 2) {
+            // Emit Pitch Bend every 3 ms (~333 Hz) if changed by > 24 units (~1.5 cents)
+            if (++s_sm.pb_rate_div >= 3) {
                 s_sm.pb_rate_div = 0;
                 int16_t pb = (int16_t)((delta_semis / pb_range) * 8191.0f);
-                if (abs((int)pb - (int)s_sm.last_pb_sent) >= 8) {
+                if (abs((int)pb - (int)s_sm.last_pb_sent) >= 24) {
                     gs_midi_pitch_bend(ch, pb);
                     s_sm.last_pb_sent = pb;
                 }

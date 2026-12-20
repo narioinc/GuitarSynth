@@ -27,20 +27,20 @@ void gs_params_load_preset(gs_play_mode_t mode)
     g_params.input_chan       = GS_CHAN_MIX; // L+R mix by default (works regardless of L/R dry pan)
 
     if (mode == GS_MODE_EXPRESSIVE) {
-        g_params.pitch_bend_range = 12;   // ±12 semitones for wide bends & slides
-        g_params.expr_cc_num      = 74;   // CC#74 Filter/Brightness envelope
-        g_params.gate_open_rms    = 0.008f;
-        g_params.gate_close_rms   = 0.003f;
-        g_params.onset_ratio      = 2.0f;
-        g_params.clarity_thresh   = 0.78f;
+        g_params.pitch_bend_range = 2;    // ±2 semitones (matches Surge XT default!)
+        g_params.expr_cc_num      = 0;    // Clean pitch-bend/vibrato without unwanted filter wobble
+        g_params.gate_open_rms    = 0.018f; // ~18x above NUX -60 dBFS noise floor
+        g_params.gate_close_rms   = 0.007f;
+        g_params.onset_ratio      = 2.2f;
+        g_params.clarity_thresh   = 0.85f;
     } else {
         // GS_MODE_CHROMATIC (tight quantized synths / arps / basslines)
         g_params.pitch_bend_range = 2;
-        g_params.expr_cc_num      = 0;    // Clean quantized notes only
-        g_params.gate_open_rms    = 0.010f;
-        g_params.gate_close_rms   = 0.004f;
-        g_params.onset_ratio      = 1.9f;
-        g_params.clarity_thresh   = 0.80f;
+        g_params.expr_cc_num      = 0;
+        g_params.gate_open_rms    = 0.020f;
+        g_params.gate_close_rms   = 0.008f;
+        g_params.onset_ratio      = 2.1f;
+        g_params.clarity_thresh   = 0.87f;
     }
 }
 

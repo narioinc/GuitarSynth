@@ -134,13 +134,9 @@ static void isoc_in_cb(usb_transfer_t *xfer)
                     mono32 = (l >> 1) + (r >> 1);
                 }
 
-                // NUX NMP-03 UAC2 24-bit in 32-bit slot is LSB-aligned (bits 23..0 sign-extended).
-                // Shift >> 8 maps 24-bit signed [-8388608..+8388607] -> Q15 int16_t [-32768..+32767].
-                // If an MSB-aligned device ever exceeds 24-bit range, clamp cleanly.
-                int32_t s16 = mono32 >> 8;
-                if (s16 > 32767) s16 = 32767;
-                else if (s16 < -32768) s16 = -32768;
-                s_hop_mono[i] = (int16_t)s16;
+                // NUX NMP-03 UAC2 24-bit in 32-bit slot is MSB-aligned (bits 31..8).
+                // Shift >> 16 maps 32-bit signed -> Q15 int16_t [-32768..+32767] cleanly.
+                s_hop_mono[i] = (int16_t)(mono32 >> 16);
             }
 
             // Track peak raw 32-bit amplitudes (decays slowly in telemetry reader)
