@@ -126,12 +126,15 @@ static void handle_rx_frame(const uint8_t *buf, size_t len)
         g_params.midi_channel     = wp.midi_channel & 0x0F;
         g_params.pitch_bend_range = (wp.pitch_bend_range >= 1 && wp.pitch_bend_range <= 24) ? wp.pitch_bend_range : 2;
         g_params.expr_cc_num      = wp.expr_cc_num;
+        g_params.transpose_semis  = (wp.transpose_semis >= -24 && wp.transpose_semis <= 24) ? wp.transpose_semis : 0;
+        g_params.harmony_semi     = (wp.harmony_semi >= -12 && wp.harmony_semi <= 12) ? wp.harmony_semi : 0;
+        g_params.vel_curve        = (wp.vel_curve <= 2) ? wp.vel_curve : 0;
         g_params.gate_open_rms    = wp.gate_open_rms;
         g_params.gate_close_rms   = wp.gate_close_rms;
         g_params.onset_ratio      = wp.onset_ratio;
         g_params.clarity_thresh   = wp.clarity_thresh;
-        ESP_LOGI(TAG, "WebUI updated params: mode=%u ch=%u bend=%u gate=%.3f/%.3f cl=%.2f",
-                 wp.mode, wp.input_chan, wp.pitch_bend_range,
+        ESP_LOGI(TAG, "WebUI params: mode=%u tr=%d harm=%d vel=%u gate=%.3f/%.3f cl=%.2f",
+                 wp.mode, (int)wp.transpose_semis, (int)wp.harmony_semi, wp.vel_curve,
                  wp.gate_open_rms, wp.gate_close_rms, wp.clarity_thresh);
         gs_sdio_send_log("[P4] Parameters updated from Web UI");
     } else if (hdr->type == GS_MSG_CMD && hdr->len >= 1) {
@@ -152,6 +155,17 @@ static void handle_rx_frame(const uint8_t *buf, size_t len)
                 g_telem.dsp_us_max = 0;
                 g_telem.dsp_cycles_max = 0;
                 gs_sdio_send_log("[P4] Reset max DSP latency counter");
+                break;
+            case GS_CMD_SAVE_NVS:
+                if (gs_params_save_nvs()) {
+                    gs_sdio_send_log("[P4] Saved current preset & settings to NVS flash!");
+                } else {
+                    gs_sdio_send_log("[P4] ERROR: NVS save failed");
+                }
+                break;
+            case GS_CMD_HOLD_TOGGLE:
+                gs_toggle_sustain_hold();
+                gs_sdio_send_log(g_params.sustain_hold ? "[P4] Sustain Hold (CC#64) -> ON" : "[P4] Sustain Hold (CC#64) -> OFF");
                 break;
             default:
                 break;
@@ -212,7 +226,9 @@ static void sdio_host_task(void *arg)
                 .active_note     = g_telem.active_note,
                 .last_velocity   = g_telem.last_velocity,
                 .active_scale    = g_telem.active_scale,
-                .flags           = (uint8_t)((g_telem.nux_streaming ? 1 : 0) | (g_telem.midi_mounted ? 2 : 0)),
+                .flags           = (uint8_t)((g_telem.nux_streaming ? 1 : 0) |
+                                             (g_telem.midi_mounted ? 2 : 0) |
+                                             (g_params.sustain_hold ? 4 : 0)),
                 .dsp_us_last     = g_telem.dsp_us_last,
                 .dsp_us_max      = g_telem.dsp_us_max,
                 .usb_isoc_pkts   = g_telem.usb_isoc_pkts,
@@ -227,6 +243,9 @@ static void sdio_host_task(void *arg)
                     .midi_channel     = g_params.midi_channel,
                     .pitch_bend_range = g_params.pitch_bend_range,
                     .expr_cc_num      = g_params.expr_cc_num,
+                    .transpose_semis  = g_params.transpose_semis,
+                    .harmony_semi     = g_params.harmony_semi,
+                    .vel_curve        = g_params.vel_curve,
                     .gate_open_rms    = g_params.gate_open_rms,
                     .gate_close_rms   = g_params.gate_close_rms,
                     .onset_ratio      = g_params.onset_ratio,

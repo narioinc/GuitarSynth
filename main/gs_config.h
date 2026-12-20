@@ -46,8 +46,12 @@ typedef struct {
     volatile gs_play_mode_t  mode;
     volatile gs_input_chan_t input_chan;
     volatile uint8_t         midi_channel;      // 0..15 (default 0 = Ch 1)
-    volatile uint8_t         pitch_bend_range;  // semitones: 2, 12, or 24 (default 12)
+    volatile uint8_t         pitch_bend_range;  // semitones: 2, 12, or 24 (default 2)
     volatile uint8_t         expr_cc_num;       // e.g. 1 (Mod) or 74 (Filter), 0 = off
+    volatile int8_t          transpose_semis;   // -24, -12, 0, +12, +24
+    volatile int8_t          harmony_semi;      // 0=off, -12, +3, +4, +7, +12
+    volatile uint8_t         vel_curve;         // 0=Dynamic, 1=Punchy, 2=Fixed 110
+    volatile bool            sustain_hold;      // MIDI CC#64 Sustain Pedal Hold
     volatile float           gate_open_rms;     // Note-on energy floor (0..1)
     volatile float           gate_close_rms;    // Note-off hysteresis floor (0..1)
     volatile float           onset_ratio;       // Fast/slow RMS ratio for pick retrigger
@@ -179,6 +183,9 @@ extern gs_audio_rb_t  g_audio_rb;
 extern gs_midi_q_t    g_midi_q;
 
 void gs_params_load_preset(gs_play_mode_t mode);
+bool gs_params_save_nvs(void);
+bool gs_params_load_nvs(void);
+void gs_toggle_sustain_hold(void);
 
 #ifdef __cplusplus
 }

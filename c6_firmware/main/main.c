@@ -359,18 +359,20 @@ static esp_err_t status_get_handler(httpd_req_t *req)
     static char resp[LOG_RING_SIZE + 1024];
     int n = snprintf(resp, sizeof(resp),
         "{\"sdio_ok\":%s,\"wifi_mode\":\"%s\",\"ip\":\"%s\","
-        "\"nux_streaming\":%s,\"midi_mounted\":%s,"
+        "\"nux_streaming\":%s,\"midi_mounted\":%s,\"sustain_hold\":%s,"
         "\"rms\":%.5f,\"peak\":%.5f,\"detected_hz\":%.2f,\"clarity\":%.3f,\"cents_offset\":%.1f,"
         "\"active_note\":%d,\"active_scale\":%u,\"dsp_us_last\":%lu,\"dsp_us_max\":%lu,"
         "\"usb_isoc_pkts\":%lu,\"usb_isoc_errors\":%lu,\"midi_tx_count\":%lu,"
         "\"raw_l_peak\":%ld,\"raw_r_peak\":%ld,"
         "\"params\":{\"mode\":%u,\"input_chan\":%u,\"midi_channel\":%u,\"pitch_bend_range\":%u,"
-        "\"expr_cc_num\":%u,\"gate_open_rms\":%.4f,\"gate_close_rms\":%.4f,"
+        "\"expr_cc_num\":%u,\"transpose_semis\":%d,\"harmony_semi\":%d,\"vel_curve\":%u,"
+        "\"gate_open_rms\":%.4f,\"gate_close_rms\":%.4f,"
         "\"onset_ratio\":%.2f,\"clarity_thresh\":%.3f},"
         "\"logs\":\"%s\"}",
         sdio_ok ? "true" : "false", s_wifi_mode, s_ip_str,
         (s_telem.flags & 0x01) ? "true" : "false",
         (s_telem.flags & 0x02) ? "true" : "false",
+        (s_telem.flags & 0x04) ? "true" : "false",
         s_telem.rms, s_telem.peak, s_telem.detected_hz, s_telem.clarity, s_telem.cents_offset,
         (int)s_telem.active_note, (unsigned)s_telem.active_scale,
         (unsigned long)s_telem.dsp_us_last, (unsigned long)s_telem.dsp_us_max,
@@ -380,6 +382,8 @@ static esp_err_t status_get_handler(httpd_req_t *req)
         (unsigned)s_telem.params.mode, (unsigned)s_telem.params.input_chan,
         (unsigned)s_telem.params.midi_channel, (unsigned)s_telem.params.pitch_bend_range,
         (unsigned)s_telem.params.expr_cc_num,
+        (int)s_telem.params.transpose_semis, (int)s_telem.params.harmony_semi,
+        (unsigned)s_telem.params.vel_curve,
         s_telem.params.gate_open_rms, s_telem.params.gate_close_rms,
         s_telem.params.onset_ratio, s_telem.params.clarity_thresh,
         esc_logs);
@@ -413,6 +417,9 @@ static esp_err_t params_post_handler(httpd_req_t *req)
         if (json_get_num(body, "midi_channel", &v))     wp.midi_channel = (uint8_t)v;
         if (json_get_num(body, "pitch_bend_range", &v)) wp.pitch_bend_range = (uint8_t)v;
         if (json_get_num(body, "expr_cc_num", &v))      wp.expr_cc_num = (uint8_t)v;
+        if (json_get_num(body, "transpose_semis", &v))  wp.transpose_semis = (int8_t)v;
+        if (json_get_num(body, "harmony_semi", &v))     wp.harmony_semi = (int8_t)v;
+        if (json_get_num(body, "vel_curve", &v))        wp.vel_curve = (uint8_t)v;
         if (json_get_num(body, "gate_open_rms", &v))    wp.gate_open_rms = (float)v;
         if (json_get_num(body, "gate_close_rms", &v))   wp.gate_close_rms = (float)v;
         if (json_get_num(body, "onset_ratio", &v))      wp.onset_ratio = (float)v;

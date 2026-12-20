@@ -214,7 +214,9 @@ static pitch_result_t estimate_pitch_unified(float clarity_thresh, uint8_t *out_
 // ============================================================================
 typedef struct {
     bool     note_active;
-    int8_t   base_midi_note;       // Note sent in Note On
+    int8_t   base_midi_note;       // Detected guitar MIDI note (pre-transpose)
+    int8_t   sent_primary_note;    // Actual primary MIDI note sent (post-transpose)
+    int8_t   sent_harmony_note;    // Optional harmony MIDI note sent (-1 if none)
     float    smoothed_midi;        // Continuous MIDI pitch (float)
     float    med_hist[3];          // Median-of-3 pitch outlier suppressor
     int      med_idx;
@@ -244,13 +246,68 @@ static inline float median3(float a, float b, float c)
     return b;
 }
 
-static DRAM_ATTR midi_sm_t s_sm = { .base_midi_note = -1, .candidate_note = -1 };
+static DRAM_ATTR midi_sm_t s_sm = {
+    .base_midi_note = -1,
+    .sent_primary_note = -1,
+    .sent_harmony_note = -1,
+    .candidate_note = -1,
+};
+
+static inline int clamp_midi_note(int n)
+{
+    if (n < 12) return 12;
+    if (n > 115) return 115;
+    return n;
+}
+
+static inline void emit_voices_on(uint8_t ch, int8_t raw_note, uint8_t vel)
+{
+    int p = clamp_midi_note((int)raw_note + (int)g_params.transpose_semis);
+    s_sm.sent_primary_note = (int8_t)p;
+    gs_midi_note_on(ch, (uint8_t)p, vel);
+
+    int8_t harm = g_params.harmony_semi;
+    if (harm != 0) {
+        int h = clamp_midi_note(p + (int)harm);
+        if (h != p) {
+            s_sm.sent_harmony_note = (int8_t)h;
+            gs_midi_note_on(ch, (uint8_t)h, (uint8_t)((vel * 7) / 8));
+        } else {
+            s_sm.sent_harmony_note = -1;
+        }
+    } else {
+        s_sm.sent_harmony_note = -1;
+    }
+}
+
+static inline void emit_voices_off(uint8_t ch)
+{
+    if (s_sm.sent_primary_note >= 0) {
+        gs_midi_note_off(ch, (uint8_t)s_sm.sent_primary_note);
+        s_sm.sent_primary_note = -1;
+    }
+    if (s_sm.sent_harmony_note >= 0) {
+        gs_midi_note_off(ch, (uint8_t)s_sm.sent_harmony_note);
+        s_sm.sent_harmony_note = -1;
+    }
+}
 
 static inline uint8_t rms_to_velocity(float peak)
 {
-    // Expressive log-ish velocity curve for dry electric guitar pickup
-    float v = sqrtf(peak) * 185.0f;
-    if (v < 18.0f) v = 18.0f;
+    uint8_t curve = g_params.vel_curve;
+    if (curve == 2) {
+        return 110; // Fixed velocity (tight synth bass / arpeggiator / organ)
+    }
+    float v;
+    if (curve == 1) {
+        // Punchy synth lead curve (boosted & compressed)
+        v = powf(peak, 0.38f) * 165.0f;
+        if (v < 45.0f) v = 45.0f;
+    } else {
+        // Dynamic guitar curve (expressive soft-to-loud range)
+        v = sqrtf(peak) * 185.0f;
+        if (v < 20.0f) v = 20.0f;
+    }
     if (v > 127.0f) v = 127.0f;
     return (uint8_t)v;
 }
@@ -291,7 +348,7 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
     // 1. Noise Gate / Note Off Check (uses wave-cycle-safe env_gate!)
     if (s_sm.env_gate < gate_close) {
         if (s_sm.note_active) {
-            gs_midi_note_off(ch, (uint8_t)s_sm.base_midi_note);
+            emit_voices_off(ch);
             if (mode == GS_MODE_EXPRESSIVE && s_sm.last_pb_sent != 0) {
                 gs_midi_pitch_bend(ch, 0);
                 s_sm.last_pb_sent = 0;
@@ -321,7 +378,7 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
         s_sm.attack_window_hops   = 25;  // 25 ms fast-lock window
         s_sm.med_fill = 0;
         if (s_sm.note_active) {
-            gs_midi_note_off(ch, (uint8_t)s_sm.base_midi_note);
+            emit_voices_off(ch);
             s_sm.note_active = false;
             s_sm.base_midi_note = -1;
             g_telem.active_note = -1;
@@ -375,8 +432,8 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
                 s_sm.last_pb_sent = 0;
             }
 
-            gs_midi_note_on(ch, (uint8_t)nearest, vel);
-            g_telem.active_note   = nearest;
+            emit_voices_on(ch, nearest, vel);
+            g_telem.active_note   = s_sm.sent_primary_note;
             g_telem.last_velocity = vel;
         } else {
             s_sm.candidate_note = nearest;
@@ -391,16 +448,17 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
         float jump = fabsf(midi_f - s_sm.smoothed_midi);
         if (jump > 2.5f) {
             if (nearest == s_sm.candidate_note && ++s_sm.stable_count >= 3) {
-                // Genuine large jump / slide -> clean legato note switch
-                int8_t old_note = s_sm.base_midi_note;
+                int8_t old_p = s_sm.sent_primary_note;
+                int8_t old_h = s_sm.sent_harmony_note;
                 s_sm.base_midi_note = nearest;
                 s_sm.smoothed_midi  = (float)nearest;
                 s_sm.stable_count   = 0;
                 gs_midi_pitch_bend(ch, 0);
                 s_sm.last_pb_sent = 0;
-                gs_midi_note_on(ch, (uint8_t)nearest, g_telem.last_velocity);
-                gs_midi_note_off(ch, (uint8_t)old_note);
-                g_telem.active_note = nearest;
+                emit_voices_on(ch, nearest, g_telem.last_velocity);
+                if (old_p >= 0 && old_p != s_sm.sent_primary_note) gs_midi_note_off(ch, (uint8_t)old_p);
+                if (old_h >= 0 && old_h != s_sm.sent_harmony_note) gs_midi_note_off(ch, (uint8_t)old_h);
+                g_telem.active_note = s_sm.sent_primary_note;
             } else {
                 s_sm.candidate_note = nearest;
                 s_sm.stable_count = 0;
@@ -420,14 +478,16 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
 
         // If bend/slide exceeds pitch-bend range, perform clean legato note handoff
         if (fabsf(delta_semis) > (pb_range - 0.15f)) {
-            int8_t old_note = s_sm.base_midi_note;
+            int8_t old_p = s_sm.sent_primary_note;
+            int8_t old_h = s_sm.sent_harmony_note;
             s_sm.base_midi_note = nearest;
             s_sm.smoothed_midi  = (float)nearest;
             gs_midi_pitch_bend(ch, 0);
             s_sm.last_pb_sent = 0;
-            gs_midi_note_on(ch, (uint8_t)nearest, g_telem.last_velocity);
-            gs_midi_note_off(ch, (uint8_t)old_note);
-            g_telem.active_note = nearest;
+            emit_voices_on(ch, nearest, g_telem.last_velocity);
+            if (old_p >= 0 && old_p != s_sm.sent_primary_note) gs_midi_note_off(ch, (uint8_t)old_p);
+            if (old_h >= 0 && old_h != s_sm.sent_harmony_note) gs_midi_note_off(ch, (uint8_t)old_h);
+            g_telem.active_note = s_sm.sent_primary_note;
         } else {
             // Emit Pitch Bend every 3 ms (~333 Hz) if changed by > 24 units (~1.5 cents)
             if (++s_sm.pb_rate_div >= 3) {
@@ -440,9 +500,6 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
             }
         }
     } else {
-        // GS_MODE_CHROMATIC:
-        // - Fast 2-hop lock during attack/hammer-on;
-        // - Rock-steady sustain lock (5 hops + blocks octave/5th harmonic decay jumps!)
         int diff_semi = (int)nearest - (int)s_sm.base_midi_note;
         int abs_diff  = (diff_semi < 0) ? -diff_semi : diff_semi;
         bool is_decaying = (hop_rms <= prev_slow_rms * 1.15f);
@@ -459,13 +516,14 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
 
         if (nearest != s_sm.base_midi_note && dist_from_active > 0.60f && pr->clarity >= req_clarity) {
             if (nearest == s_sm.candidate_note && ++s_sm.stable_count >= req_confirm) {
-                int8_t old_note = s_sm.base_midi_note;
+                int8_t old_p = s_sm.sent_primary_note;
+                int8_t old_h = s_sm.sent_harmony_note;
                 s_sm.base_midi_note = nearest;
                 s_sm.stable_count = 0;
-                // Legato overlap: Note On new before Note Off old
-                gs_midi_note_on(ch, (uint8_t)nearest, rms_to_velocity(hop_peak));
-                gs_midi_note_off(ch, (uint8_t)old_note);
-                g_telem.active_note = nearest;
+                emit_voices_on(ch, nearest, rms_to_velocity(hop_peak));
+                if (old_p >= 0 && old_p != s_sm.sent_primary_note) gs_midi_note_off(ch, (uint8_t)old_p);
+                if (old_h >= 0 && old_h != s_sm.sent_harmony_note) gs_midi_note_off(ch, (uint8_t)old_h);
+                g_telem.active_note = s_sm.sent_primary_note;
             } else {
                 s_sm.candidate_note = nearest;
                 s_sm.stable_count = 0;

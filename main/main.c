@@ -4,8 +4,11 @@
 #include "freertos/task.h"
 #include "esp_log.h"
 #include "driver/uart.h"
+#include "nvs_flash.h"
+#include "nvs.h"
 
 #include "gs_config.h"
+#include "gs_link_proto.h"
 #include "usb_midi_dev.h"
 #include "uac2_nux_host.h"
 #include "dsp_pitch_engine.h"
@@ -25,7 +28,11 @@ void gs_params_load_preset(gs_play_mode_t mode)
     g_params.midi_channel     = 0;        // MIDI Ch 1
     g_params.min_freq_hz      = 60.0f;    // Low B1 (7-string)
     g_params.max_freq_hz      = 1400.0f;  // High F6
-    g_params.input_chan       = GS_CHAN_MIX; // L+R mix by default (works regardless of L/R dry pan)
+    g_params.input_chan       = GS_CHAN_MIX;
+    g_params.transpose_semis  = 0;
+    g_params.harmony_semi     = 0;
+    g_params.vel_curve        = (mode == GS_MODE_CHROMATIC) ? 1 : 0; // Punchy for Chromatic, Dynamic for Expressive
+    g_params.sustain_hold     = false;
 
     if (mode == GS_MODE_EXPRESSIVE) {
         g_params.pitch_bend_range = 2;    // ±2 semitones (matches Surge XT default!)
@@ -43,6 +50,66 @@ void gs_params_load_preset(gs_play_mode_t mode)
         g_params.onset_ratio      = 1.6f;
         g_params.clarity_thresh   = 0.78f;
     }
+}
+
+bool gs_params_save_nvs(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("gs_cfg", NVS_READWRITE, &h) != ESP_OK) return false;
+    gs_wire_params_t wp = {
+        .mode             = (uint8_t)g_params.mode,
+        .input_chan       = (uint8_t)g_params.input_chan,
+        .midi_channel     = g_params.midi_channel,
+        .pitch_bend_range = g_params.pitch_bend_range,
+        .expr_cc_num      = g_params.expr_cc_num,
+        .transpose_semis  = g_params.transpose_semis,
+        .harmony_semi     = g_params.harmony_semi,
+        .vel_curve        = g_params.vel_curve,
+        .gate_open_rms    = g_params.gate_open_rms,
+        .gate_close_rms   = g_params.gate_close_rms,
+        .onset_ratio      = g_params.onset_ratio,
+        .clarity_thresh   = g_params.clarity_thresh,
+    };
+    esp_err_t e1 = nvs_set_blob(h, "params", &wp, sizeof(wp));
+    esp_err_t e2 = nvs_commit(h);
+    nvs_close(h);
+    ESP_LOGI(TAG, "Saved preset to NVS flash (%s)", esp_err_to_name(e1 == ESP_OK ? e2 : e1));
+    return (e1 == ESP_OK && e2 == ESP_OK);
+}
+
+bool gs_params_load_nvs(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("gs_cfg", NVS_READONLY, &h) != ESP_OK) return false;
+    gs_wire_params_t wp = {0};
+    size_t sz = sizeof(wp);
+    esp_err_t err = nvs_get_blob(h, "params", &wp, &sz);
+    nvs_close(h);
+    if (err != ESP_OK || sz != sizeof(wp)) return false;
+
+    g_params.mode             = (wp.mode == 1) ? GS_MODE_CHROMATIC : GS_MODE_EXPRESSIVE;
+    g_params.input_chan       = (wp.input_chan <= 2) ? (gs_input_chan_t)wp.input_chan : GS_CHAN_MIX;
+    g_params.midi_channel     = wp.midi_channel & 0x0F;
+    g_params.pitch_bend_range = (wp.pitch_bend_range >= 1 && wp.pitch_bend_range <= 24) ? wp.pitch_bend_range : 2;
+    g_params.expr_cc_num      = wp.expr_cc_num;
+    g_params.transpose_semis  = (wp.transpose_semis >= -24 && wp.transpose_semis <= 24) ? wp.transpose_semis : 0;
+    g_params.harmony_semi     = (wp.harmony_semi >= -12 && wp.harmony_semi <= 12) ? wp.harmony_semi : 0;
+    g_params.vel_curve        = (wp.vel_curve <= 2) ? wp.vel_curve : 0;
+    g_params.gate_open_rms    = wp.gate_open_rms;
+    g_params.gate_close_rms   = wp.gate_close_rms;
+    g_params.onset_ratio      = wp.onset_ratio;
+    g_params.clarity_thresh   = wp.clarity_thresh;
+    ESP_LOGI(TAG, "Loaded saved preset from NVS (mode=%u, transpose=%d, harm=%d, vel=%u)",
+             wp.mode, (int)wp.transpose_semis, (int)wp.harmony_semi, wp.vel_curve);
+    return true;
+}
+
+void gs_toggle_sustain_hold(void)
+{
+    bool next = !g_params.sustain_hold;
+    g_params.sustain_hold = next;
+    gs_midi_cc(g_params.midi_channel, 64, next ? 127 : 0);
+    ESP_LOGI(TAG, "MIDI Sustain Hold (CC#64): %s", next ? "ON" : "OFF");
 }
 
 static const char *midi_note_name(int8_t note, char buf[6])
@@ -94,12 +161,26 @@ static void telemetry_cli_task(void *arg)
             switch (ch) {
                 case 'e':
                 case 'E':
-                    gs_params_load_preset(GS_MODE_CHROMATIC);
+                    esp_err_t nvs_err = nvs_flash_init();
+    if (nvs_err == ESP_ERR_NVS_NO_FREE_PAGES || nvs_err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        ESP_ERROR_CHECK(nvs_flash_init());
+    }
+
+    gs_params_load_preset(GS_MODE_CHROMATIC);
+    gs_params_load_nvs(); // Restore user's saved settings if present in NVS flash
                     ESP_LOGI(TAG, ">>> Preset: EXPRESSIVE (Pitch Bend +/-12st, Vibrato, CC#74)");
                     break;
                 case 'c':
                 case 'C':
-                    gs_params_load_preset(GS_MODE_CHROMATIC);
+                    esp_err_t nvs_err = nvs_flash_init();
+    if (nvs_err == ESP_ERR_NVS_NO_FREE_PAGES || nvs_err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        ESP_ERROR_CHECK(nvs_flash_init());
+    }
+
+    gs_params_load_preset(GS_MODE_CHROMATIC);
+    gs_params_load_nvs(); // Restore user's saved settings if present in NVS flash
                     ESP_LOGI(TAG, ">>> Preset: CHROMATIC (Quantized Semitones)");
                     break;
                 case 'p':
@@ -150,7 +231,14 @@ void app_main(void)
     ESP_LOGI(TAG, "  ESP32-P4 GuitarSynth — Ultra-Low-Latency Guitar->MIDI ");
     ESP_LOGI(TAG, "========================================================");
 
+    esp_err_t nvs_err = nvs_flash_init();
+    if (nvs_err == ESP_ERR_NVS_NO_FREE_PAGES || nvs_err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        ESP_ERROR_CHECK(nvs_flash_init());
+    }
+
     gs_params_load_preset(GS_MODE_CHROMATIC);
+    gs_params_load_nvs(); // Restore user's saved settings if present in NVS flash
 
     // 1. Core 1: Start isolated PIE-SIMD DSP Pitch Engine first
     dsp_pitch_engine_init();

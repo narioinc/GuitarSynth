@@ -33,6 +33,8 @@ typedef enum {
     GS_CMD_PRESET_CHRM   = 2,
     GS_CMD_PLAY_TEST     = 3,
     GS_CMD_RESET_DSP_MAX = 4,
+    GS_CMD_SAVE_NVS      = 5,
+    GS_CMD_HOLD_TOGGLE   = 6,
 } gs_cmd_id_t;
 
 typedef struct __attribute__((packed)) {
@@ -49,7 +51,9 @@ typedef struct __attribute__((packed)) {
     uint8_t  midi_channel;     // 0..15
     uint8_t  pitch_bend_range; // 2, 12, 24
     uint8_t  expr_cc_num;      // 0=off, 1=Mod, 74=Filter
-    uint8_t  _pad[3];
+    int8_t   transpose_semis;  // -24, -12, 0, +12, +24
+    int8_t   harmony_semi;     // 0=off, -12=SubOct, +7=5th, +12=OctUp, +4=Maj3, +3=Min3
+    uint8_t  vel_curve;        // 0=Dynamic, 1=Punchy, 2=Fixed110
     float    gate_open_rms;
     float    gate_close_rms;
     float    onset_ratio;
@@ -65,7 +69,7 @@ typedef struct __attribute__((packed)) {
     int8_t   active_note;
     uint8_t  last_velocity;
     uint8_t  active_scale;
-    uint8_t  flags;            // bit0=nux_streaming, bit1=midi_mounted
+    uint8_t  flags;            // bit0=nux_streaming, bit1=midi_mounted, bit2=sustain_hold
     uint32_t dsp_us_last;
     uint32_t dsp_us_max;
     uint32_t usb_isoc_pkts;

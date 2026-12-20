@@ -66,6 +66,7 @@
       <div class="stat"><div class="v" id="midiTx">--</div><div class="l">MIDI TX / Scale</div></div>
     </div>
     <div class="btn-row" style="margin-top:12px;margin-bottom:0">
+      <button id="btnHold" onclick="sendCmd(6)">Sustain Hold (CC#64)</button>
       <button class="action" onclick="sendCmd(3)">Play Test Arpeggio</button>
       <button onclick="sendCmd(4)">Reset Max µs</button>
     </div>
@@ -112,7 +113,44 @@
         </select>
       </div>
     </div>
-    <div class="ctrl"><label>Gate Open RMS <span id="vGo">0.018</span></label><input type="range" id="pGo" min="0.002" max="0.080" step="0.001" oninput="uiVal('vGo',this.value)" onchange="pushParams()"></div>
+    <div class="row2" style="margin-bottom:10px">
+      <div>
+        <label style="font-size:.78rem;color:var(--muted)">Octave Transpose</label>
+        <select id="pTrans" onchange="pushParams()">
+          <option value="-24">-2 Octaves (Sub Bass)</option>
+          <option value="-12">-1 Octave (Bass Synth)</option>
+          <option value="0" selected>0 (Guitar Pitch)</option>
+          <option value="12">+1 Octave (Lead)</option>
+          <option value="24">+2 Octaves (Shimmer)</option>
+        </select>
+      </div>
+      <div>
+        <label style="font-size:.78rem;color:var(--muted)">Harmony Voice (2nd Note)</label>
+        <select id="pHarm" onchange="pushParams()">
+          <option value="0" selected>Off (Mono)</option>
+          <option value="-12">-1 Octave (Sub-Octave)</option>
+          <option value="7">+7st (Power 5th)</option>
+          <option value="12">+12st (12-String Oct)</option>
+          <option value="4">+4st (Major 3rd)</option>
+          <option value="3">+3st (Minor 3rd)</option>
+        </select>
+      </div>
+    </div>
+    <div class="row2" style="margin-bottom:10px">
+      <div>
+        <label style="font-size:.78rem;color:var(--muted)">Velocity Curve</label>
+        <select id="pVel" onchange="pushParams()">
+          <option value="0">Dynamic (Expressive)</option>
+          <option value="1">Punchy (Synth Lead)</option>
+          <option value="2">Fixed 110 (Arp / Bass)</option>
+        </select>
+      </div>
+      <div>
+        <label style="font-size:.78rem;color:var(--muted)">Save Settings</label>
+        <button class="action" style="width:100%" onclick="sendCmd(5)">Save to Flash (NVS)</button>
+      </div>
+    </div>
+    <div class="ctrl"><label>Gate Open RMS <span id="vGo">0.008</span></label><input type="range" id="pGo" min="0.002" max="0.080" step="0.001" oninput="uiVal('vGo',this.value)" onchange="pushParams()"></div>
     <div class="ctrl"><label>Gate Close RMS <span id="vGc">0.007</span></label><input type="range" id="pGc" min="0.001" max="0.040" step="0.001" oninput="uiVal('vGc',this.value)" onchange="pushParams()"></div>
     <div class="ctrl"><label>Onset Retrigger Ratio <span id="vOn">2.2</span></label><input type="range" id="pOn" min="1.2" max="4.0" step="0.1" oninput="uiVal('vOn',this.value)" onchange="pushParams()"></div>
     <div class="ctrl"><label>Pitch Clarity Threshold <span id="vCl">0.85</span></label><input type="range" id="pCl" min="0.65" max="0.96" step="0.01" oninput="uiVal('vCl',this.value)" onchange="pushParams()"></div>
@@ -157,12 +195,16 @@ async function poll(){
     document.getElementById('midiTx').textContent=`${d.midi_tx_count} / S${d.active_scale}`;
     document.getElementById('btnExpr').className=d.params.mode===0?'active':'';
     document.getElementById('btnChrm').className=d.params.mode===1?'active':'';
+    document.getElementById('btnHold').className=d.sustain_hold?'active':'';
     if(!synced && d.sdio_ok){
       synced=true;
       document.getElementById('pChan').value=d.params.input_chan;
       document.getElementById('pBend').value=d.params.pitch_bend_range;
       document.getElementById('pCc').value=d.params.expr_cc_num;
       document.getElementById('pMidiCh').value=d.params.midi_channel;
+      document.getElementById('pTrans').value=d.params.transpose_semis;
+      document.getElementById('pHarm').value=d.params.harmony_semi;
+      document.getElementById('pVel').value=d.params.vel_curve;
       document.getElementById('pGo').value=d.params.gate_open_rms.toFixed(3); uiVal('vGo',d.params.gate_open_rms.toFixed(3));
       document.getElementById('pGc').value=d.params.gate_close_rms.toFixed(3); uiVal('vGc',d.params.gate_close_rms.toFixed(3));
       document.getElementById('pOn').value=d.params.onset_ratio.toFixed(1); uiVal('vOn',d.params.onset_ratio.toFixed(1));
@@ -182,6 +224,9 @@ async function pushParams(){
     midi_channel: +document.getElementById('pMidiCh').value,
     pitch_bend_range: +document.getElementById('pBend').value,
     expr_cc_num: +document.getElementById('pCc').value,
+    transpose_semis: +document.getElementById('pTrans').value,
+    harmony_semi: +document.getElementById('pHarm').value,
+    vel_curve: +document.getElementById('pVel').value,
     gate_open_rms: +document.getElementById('pGo').value,
     gate_close_rms: +document.getElementById('pGc').value,
     onset_ratio: +document.getElementById('pOn').value,
