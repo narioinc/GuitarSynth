@@ -26,6 +26,7 @@ typedef enum {
     GS_MSG_SET_PARAMS = 0x02, // C6 -> P4: update DSP/MIDI parameters live
     GS_MSG_CMD        = 0x03, // C6 -> P4: one-shot commands
     GS_MSG_LOG        = 0x04, // P4 -> C6: text log line
+    GS_MSG_SLOT_OP    = 0x05, // C6 -> P4: {op: 0=load, 1=save, slot: 0..7}
 } gs_msg_type_t;
 
 typedef enum {
@@ -35,6 +36,8 @@ typedef enum {
     GS_CMD_RESET_DSP_MAX = 4,
     GS_CMD_SAVE_NVS      = 5,
     GS_CMD_HOLD_TOGGLE   = 6,
+    GS_CMD_PRESET_POLY   = 7,
+    GS_CMD_CALIB_NOISE   = 8,
 } gs_cmd_id_t;
 
 typedef struct __attribute__((packed)) {
@@ -46,14 +49,26 @@ typedef struct __attribute__((packed)) {
 } gs_frame_hdr_t;
 
 typedef struct __attribute__((packed)) {
-    uint8_t  mode;             // 0=EXPRESSIVE, 1=CHROMATIC
+    uint8_t  mode;             // 0=EXPRESSIVE, 1=CHROMATIC, 2=POLYPHONIC
     uint8_t  input_chan;       // 0=L, 1=R, 2=MIX
     uint8_t  midi_channel;     // 0..15
     uint8_t  pitch_bend_range; // 2, 12, 24
     uint8_t  expr_cc_num;      // 0=off, 1=Mod, 74=Filter
     int8_t   transpose_semis;  // -24, -12, 0, +12, +24
-    int8_t   harmony_semi;     // 0=off, -12=SubOct, +7=5th, +12=OctUp, +4=Maj3, +3=Min3
+    int8_t   harmony_semi;     // 0=off, -12, +3, +4, +7, +12
     uint8_t  vel_curve;        // 0=Dynamic, 1=Punchy, 2=Fixed110
+    uint8_t  timbre_cc_en;     // 0/1: Spectral Centroid -> CC#74 + Aftertouch
+    uint8_t  scale_en;         // 0/1: Scale Quantizer
+    uint8_t  scale_root;       // 0..11 (C..B)
+    uint8_t  scale_type;       // 0=Major, 1=Minor, 2=MinPent, 3=MajPent, 4=Dorian, 5=Phrygian
+    uint8_t  arp_en;           // 0/1: Built-in Tempo-Synced Arpeggiator
+    uint8_t  arp_bpm;          // 60..220
+    uint8_t  arp_pattern;      // 0=Up, 1=Down, 2=UpDown, 3=Random
+    uint8_t  arp_octaves;      // 1..2
+    uint8_t  arp_div;          // 0=1/8, 1=1/16
+    uint8_t  hum_notch_hz;     // 0=Off, 50=50Hz, 60=60Hz
+    uint8_t  subhop_en;        // 0/1: 0.5 ms overlapped sub-hop mode
+    uint8_t  active_slot;      // 0..7 preset slot
     float    gate_open_rms;
     float    gate_close_rms;
     float    onset_ratio;
@@ -69,7 +84,7 @@ typedef struct __attribute__((packed)) {
     int8_t   active_note;
     uint8_t  last_velocity;
     uint8_t  active_scale;
-    uint8_t  flags;            // bit0=nux_streaming, bit1=midi_mounted, bit2=sustain_hold
+    uint8_t  flags;            // bit0=nux, bit1=midi, bit2=hold, bit3=calib_busy
     uint32_t dsp_us_last;
     uint32_t dsp_us_max;
     uint32_t usb_isoc_pkts;
@@ -78,6 +93,9 @@ typedef struct __attribute__((packed)) {
     uint32_t midi_tx_count;
     int32_t  raw_l_peak;
     int32_t  raw_r_peak;
+    uint8_t  poly_count;
+    uint8_t  poly_notes[6];
+    uint8_t  timbre_brightness; // 0..127 live spectral centroid
     gs_wire_params_t params;
 } gs_wire_telem_t;
 

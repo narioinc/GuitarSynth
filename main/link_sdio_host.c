@@ -121,7 +121,7 @@ static void handle_rx_frame(const uint8_t *buf, size_t len)
     if (hdr->type == GS_MSG_SET_PARAMS && hdr->len == sizeof(gs_wire_params_t)) {
         gs_wire_params_t wp;
         memcpy(&wp, pl, sizeof(wp));
-        g_params.mode             = (wp.mode == 1) ? GS_MODE_CHROMATIC : GS_MODE_EXPRESSIVE;
+        g_params.mode             = (wp.mode <= 2) ? (gs_play_mode_t)wp.mode : GS_MODE_CHROMATIC;
         g_params.input_chan       = (wp.input_chan <= 2) ? (gs_input_chan_t)wp.input_chan : GS_CHAN_MIX;
         g_params.midi_channel     = wp.midi_channel & 0x0F;
         g_params.pitch_bend_range = (wp.pitch_bend_range >= 1 && wp.pitch_bend_range <= 24) ? wp.pitch_bend_range : 2;
@@ -129,23 +129,47 @@ static void handle_rx_frame(const uint8_t *buf, size_t len)
         g_params.transpose_semis  = (wp.transpose_semis >= -24 && wp.transpose_semis <= 24) ? wp.transpose_semis : 0;
         g_params.harmony_semi     = (wp.harmony_semi >= -12 && wp.harmony_semi <= 12) ? wp.harmony_semi : 0;
         g_params.vel_curve        = (wp.vel_curve <= 2) ? wp.vel_curve : 0;
+        g_params.timbre_cc_en     = (wp.timbre_cc_en != 0);
+        g_params.scale_en         = (wp.scale_en != 0);
+        g_params.scale_root       = wp.scale_root % 12;
+        g_params.scale_type       = (wp.scale_type < 6) ? wp.scale_type : 0;
+        g_params.arp_en           = (wp.arp_en != 0);
+        g_params.arp_bpm          = (wp.arp_bpm >= 40 && wp.arp_bpm <= 240) ? wp.arp_bpm : 120;
+        g_params.arp_pattern      = (wp.arp_pattern <= 3) ? wp.arp_pattern : 0;
+        g_params.arp_octaves      = (wp.arp_octaves >= 2) ? 2 : 1;
+        g_params.arp_div          = (wp.arp_div != 0) ? 1 : 0;
+        g_params.hum_notch_hz     = (wp.hum_notch_hz == 50 || wp.hum_notch_hz == 60) ? wp.hum_notch_hz : 0;
+        g_params.subhop_en        = (wp.subhop_en != 0);
         g_params.gate_open_rms    = wp.gate_open_rms;
         g_params.gate_close_rms   = wp.gate_close_rms;
         g_params.onset_ratio      = wp.onset_ratio;
         g_params.clarity_thresh   = wp.clarity_thresh;
-        ESP_LOGI(TAG, "WebUI params: mode=%u tr=%d harm=%d vel=%u gate=%.3f/%.3f cl=%.2f",
-                 wp.mode, (int)wp.transpose_semis, (int)wp.harmony_semi, wp.vel_curve,
-                 wp.gate_open_rms, wp.gate_close_rms, wp.clarity_thresh);
         gs_sdio_send_log("[P4] Parameters updated from Web UI");
+    } else if (hdr->type == GS_MSG_SLOT_OP && hdr->len >= 2) {
+        uint8_t op   = pl[0]; // 0=load, 1=save
+        uint8_t slot = pl[1] & 0x07;
+        char msg[80];
+        if (op == 1) {
+            bool ok = gs_params_save_slot(slot);
+            snprintf(msg, sizeof(msg), "[P4] %s Preset Slot %u", ok ? "Saved" : "Failed saving", (unsigned)(slot + 1));
+        } else {
+            bool ok = gs_params_load_slot(slot);
+            snprintf(msg, sizeof(msg), "[P4] %s Preset Slot %u", ok ? "Loaded" : "Empty", (unsigned)(slot + 1));
+        }
+        gs_sdio_send_log(msg);
     } else if (hdr->type == GS_MSG_CMD && hdr->len >= 1) {
         switch (pl[0]) {
             case GS_CMD_PRESET_EXPR:
                 gs_params_load_preset(GS_MODE_EXPRESSIVE);
-                gs_sdio_send_log("[P4] Preset -> EXPRESSIVE (+/-2st Pitch Bend)");
+                gs_sdio_send_log("[P4] Mode -> EXPRESSIVE (Pitch Bend / Vibrato)");
                 break;
             case GS_CMD_PRESET_CHRM:
                 gs_params_load_preset(GS_MODE_CHROMATIC);
-                gs_sdio_send_log("[P4] Preset -> CHROMATIC (Quantized)");
+                gs_sdio_send_log("[P4] Mode -> CHROMATIC (Quantized)");
+                break;
+            case GS_CMD_PRESET_POLY:
+                gs_params_load_preset(GS_MODE_POLYPHONIC);
+                gs_sdio_send_log("[P4] Mode -> POLYPHONIC (48-Note Chord Engine)");
                 break;
             case GS_CMD_PLAY_TEST:
                 gs_sdio_send_log("[P4] Playing test arpeggio to USB MIDI...");
@@ -157,15 +181,17 @@ static void handle_rx_frame(const uint8_t *buf, size_t len)
                 gs_sdio_send_log("[P4] Reset max DSP latency counter");
                 break;
             case GS_CMD_SAVE_NVS:
-                if (gs_params_save_nvs()) {
-                    gs_sdio_send_log("[P4] Saved current preset & settings to NVS flash!");
-                } else {
-                    gs_sdio_send_log("[P4] ERROR: NVS save failed");
+                if (gs_params_save_slot(g_params.active_slot)) {
+                    gs_sdio_send_log("[P4] Saved active slot to NVS flash!");
                 }
                 break;
             case GS_CMD_HOLD_TOGGLE:
                 gs_toggle_sustain_hold();
                 gs_sdio_send_log(g_params.sustain_hold ? "[P4] Sustain Hold (CC#64) -> ON" : "[P4] Sustain Hold (CC#64) -> OFF");
+                break;
+            case GS_CMD_CALIB_NOISE:
+                gs_sdio_send_log("[P4] Calibrating quiet floor & 50/60Hz hum (1s)...");
+                gs_request_noise_calib();
                 break;
             default:
                 break;
@@ -228,7 +254,8 @@ static void sdio_host_task(void *arg)
                 .active_scale    = g_telem.active_scale,
                 .flags           = (uint8_t)((g_telem.nux_streaming ? 1 : 0) |
                                              (g_telem.midi_mounted ? 2 : 0) |
-                                             (g_params.sustain_hold ? 4 : 0)),
+                                             (g_params.sustain_hold ? 4 : 0) |
+                                             (g_telem.calib_busy ? 8 : 0)),
                 .dsp_us_last     = g_telem.dsp_us_last,
                 .dsp_us_max      = g_telem.dsp_us_max,
                 .usb_isoc_pkts   = g_telem.usb_isoc_pkts,
@@ -237,6 +264,8 @@ static void sdio_host_task(void *arg)
                 .midi_tx_count   = g_telem.midi_tx_count,
                 .raw_l_peak      = g_telem.raw_l_peak,
                 .raw_r_peak      = g_telem.raw_r_peak,
+                .poly_count      = g_telem.poly_count,
+                .timbre_brightness = g_telem.timbre_brightness,
                 .params = {
                     .mode             = (uint8_t)g_params.mode,
                     .input_chan       = (uint8_t)g_params.input_chan,
@@ -246,12 +275,25 @@ static void sdio_host_task(void *arg)
                     .transpose_semis  = g_params.transpose_semis,
                     .harmony_semi     = g_params.harmony_semi,
                     .vel_curve        = g_params.vel_curve,
+                    .timbre_cc_en     = g_params.timbre_cc_en ? 1 : 0,
+                    .scale_en         = g_params.scale_en ? 1 : 0,
+                    .scale_root       = g_params.scale_root,
+                    .scale_type       = g_params.scale_type,
+                    .arp_en           = g_params.arp_en ? 1 : 0,
+                    .arp_bpm          = g_params.arp_bpm,
+                    .arp_pattern      = g_params.arp_pattern,
+                    .arp_octaves      = g_params.arp_octaves,
+                    .arp_div          = g_params.arp_div,
+                    .hum_notch_hz     = g_params.hum_notch_hz,
+                    .subhop_en        = g_params.subhop_en ? 1 : 0,
+                    .active_slot      = g_params.active_slot,
                     .gate_open_rms    = g_params.gate_open_rms,
                     .gate_close_rms   = g_params.gate_close_rms,
                     .onset_ratio      = g_params.onset_ratio,
                     .clarity_thresh   = g_params.clarity_thresh,
                 },
             };
+            memcpy(t.poly_notes, (const void *)g_telem.poly_notes, 6);
             send_sdio_frame(GS_MSG_TELEMETRY, &t, sizeof(t));
         }
 

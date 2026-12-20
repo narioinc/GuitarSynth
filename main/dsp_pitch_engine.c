@@ -1,6 +1,9 @@
 #include "dsp_pitch_engine.h"
+#include "dsp_poly_engine.h"
+#include "midi_fx.h"
 #include "gs_config.h"
 #include "usb_midi_dev.h"
+#include "link_sdio_host.h"
 
 #include <math.h>
 #include <string.h>
@@ -42,8 +45,37 @@ typedef struct {
 } biquad_t;
 
 static DRAM_ATTR biquad_t s_hpf_65;
+static DRAM_ATTR biquad_t s_hum_notch;
+static DRAM_ATTR uint8_t  s_hum_notch_cfg = 0;
 static DRAM_ATTR biquad_t s_lpf_1800_a;
 static DRAM_ATTR biquad_t s_lpf_1800_b;
+
+static void biquad_design_notch(biquad_t *q, float fc, float fs, float Q)
+{
+    float w0 = 2.0f * (float)M_PI * fc / fs;
+    float cw = cosf(w0);
+    float sw = sinf(w0);
+    float alpha = sw / (2.0f * Q);
+    float a0 = 1.0f + alpha;
+    q->b0 =  1.0f / a0;
+    q->b1 = (-2.0f * cw) / a0;
+    q->b2 =  1.0f / a0;
+    q->a1 = (-2.0f * cw) / a0;
+    q->a2 = (1.0f - alpha) / a0;
+    q->z1 = q->z2 = 0.0f;
+}
+
+// 1-Second Auto Noise-Floor & 50/60 Hz Hum Calibrator state
+static volatile bool s_calib_req = false;
+static int   s_calib_hops = 0;
+static float s_calib_rms_sum = 0.0f;
+static float s_calib_50_r = 0.0f, s_calib_50_i = 0.0f;
+static float s_calib_60_r = 0.0f, s_calib_60_i = 0.0f;
+
+void gs_request_noise_calib(void)
+{
+    s_calib_req = true;
+}
 
 static void biquad_design_hpf(biquad_t *q, float fc, float fs, float Q)
 {
@@ -392,14 +424,14 @@ static inline void emit_voices_on(uint8_t ch, int8_t raw_note, uint8_t vel)
 {
     int p = clamp_midi_note((int)raw_note + (int)g_params.transpose_semis);
     s_sm.sent_primary_note = (int8_t)p;
-    gs_midi_note_on(ch, (uint8_t)p, vel);
+    gs_fx_note_on(ch, (uint8_t)p, vel);
 
     int8_t harm = g_params.harmony_semi;
     if (harm != 0) {
         int h = clamp_midi_note(p + (int)harm);
         if (h != p) {
             s_sm.sent_harmony_note = (int8_t)h;
-            gs_midi_note_on(ch, (uint8_t)h, (uint8_t)((vel * 7) / 8));
+            gs_fx_note_on(ch, (uint8_t)h, (uint8_t)((vel * 7) / 8));
         } else {
             s_sm.sent_harmony_note = -1;
         }
@@ -412,11 +444,11 @@ static inline void emit_voices_on(uint8_t ch, int8_t raw_note, uint8_t vel)
 static inline void emit_voices_off(uint8_t ch)
 {
     if (s_sm.sent_primary_note >= 0) {
-        gs_midi_note_off(ch, (uint8_t)s_sm.sent_primary_note);
+        gs_fx_note_off(ch, (uint8_t)s_sm.sent_primary_note);
         s_sm.sent_primary_note = -1;
     }
     if (s_sm.sent_harmony_note >= 0) {
-        gs_midi_note_off(ch, (uint8_t)s_sm.sent_harmony_note);
+        gs_fx_note_off(ch, (uint8_t)s_sm.sent_harmony_note);
         s_sm.sent_harmony_note = -1;
     }
     s_sm.track_lpf_alpha = 1.0f; // Full bandwidth when idle
@@ -587,8 +619,8 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
                 gs_midi_pitch_bend(ch, 0);
                 s_sm.last_pb_sent = 0;
                 emit_voices_on(ch, nearest, g_telem.last_velocity);
-                if (old_p >= 0 && old_p != s_sm.sent_primary_note) gs_midi_note_off(ch, (uint8_t)old_p);
-                if (old_h >= 0 && old_h != s_sm.sent_harmony_note) gs_midi_note_off(ch, (uint8_t)old_h);
+                if (old_p >= 0 && old_p != s_sm.sent_primary_note) gs_fx_note_off(ch, (uint8_t)old_p);
+                if (old_h >= 0 && old_h != s_sm.sent_harmony_note) gs_fx_note_off(ch, (uint8_t)old_h);
                 g_telem.active_note = s_sm.sent_primary_note;
             } else {
                 s_sm.candidate_note = nearest;
@@ -647,8 +679,8 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
                 s_sm.last_active_tau_12k = pr->best_tau;
                 s_sm.stable_count        = 0;
                 emit_voices_on(ch, nearest, rms_to_velocity(hop_peak));
-                if (old_p >= 0 && old_p != s_sm.sent_primary_note) gs_midi_note_off(ch, (uint8_t)old_p);
-                if (old_h >= 0 && old_h != s_sm.sent_harmony_note) gs_midi_note_off(ch, (uint8_t)old_h);
+                if (old_p >= 0 && old_p != s_sm.sent_primary_note) gs_fx_note_off(ch, (uint8_t)old_p);
+                if (old_h >= 0 && old_h != s_sm.sent_harmony_note) gs_fx_note_off(ch, (uint8_t)old_h);
                 g_telem.active_note = s_sm.sent_primary_note;
             } else {
                 s_sm.candidate_note = nearest;
@@ -671,121 +703,232 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
 }
 
 // ============================================================================
-// Core 1 Dedicated Real-Time DSP Task (100% Isolated, Zero Jitter)
+// Core 1 Dedicated Real-Time DSP Task (Supports 1.0ms & 0.5ms Sub-Hops + Poly)
 // ============================================================================
+static DRAM_ATTR float s_timbre_smooth = 0.0f;
+static DRAM_ATTR int   s_timbre_div = 0;
+static DRAM_ATTR uint8_t s_last_timbre_cc = 0;
+static DRAM_ATTR uint8_t s_last_aftertouch = 0;
+static DRAM_ATTR gs_play_mode_t s_prev_mode = GS_MODE_CHROMATIC;
+
+static void process_audio_chunk(const int16_t *pcm48, int n48, float dt_ms)
+{
+    uint8_t ch = g_params.midi_channel;
+    int n24 = n48 >> 1;
+    int n12 = n48 >> 2;
+
+    // Dynamically reconfigure 50/60 Hz hum notch if toggled in Web UI
+    uint8_t want_notch = g_params.hum_notch_hz;
+    if (want_notch != s_hum_notch_cfg) {
+        s_hum_notch_cfg = want_notch;
+        if (want_notch == 50 || want_notch == 60) {
+            biquad_design_notch(&s_hum_notch, (float)want_notch, (float)GS_SAMPLE_RATE_HZ, 12.0f);
+        }
+    }
+
+    // Mode switch cleanup (Mono <-> Polyphonic)
+    gs_play_mode_t cur_mode = g_params.mode;
+    if (cur_mode != s_prev_mode) {
+        if (s_prev_mode == GS_MODE_POLYPHONIC) {
+            dsp_poly_reset(ch);
+        } else if (s_sm.note_active) {
+            emit_voices_off(ch);
+            s_sm.note_active = false;
+            s_sm.base_midi_note = -1;
+            g_telem.active_note = -1;
+        }
+        s_prev_mode = cur_mode;
+    }
+
+    // Stage 1: 48 kHz HPF + optional 50/60Hz Hum Notch + RMS/Peak + >3kHz HFC + LPF -> 24k & 12k
+    float sum_sq = 0.0f;
+    float sum_hfc = 0.0f;
+    float peak = 0.0f;
+    float decim24_new[GS_HOP_SAMPLES_24K];
+    float decim12_new[GS_HOP_SAMPLES_12K];
+
+    bool use_notch     = (s_hum_notch_cfg == 50 || s_hum_notch_cfg == 60);
+    bool use_track_lpf = (cur_mode != GS_MODE_POLYPHONIC) && s_sm.note_active &&
+                         (s_sm.attack_window_hops == 0) && (s_sm.track_lpf_alpha < 0.99f);
+    float t_alpha = use_track_lpf ? s_sm.track_lpf_alpha : 1.0f;
+
+    for (int i = 0; i < n48; i++) {
+        float x = (float)pcm48[i] * (1.0f / 32768.0f);
+        if (use_notch) {
+            x = biquad_step(&s_hum_notch, x);
+        }
+        float hp = biquad_step(&s_hpf_65, x);
+        float a = fabsf(hp);
+        if (a > peak) peak = a;
+        sum_sq += hp * hp;
+
+        float d2 = hp - 2.0f * s_sm.prev_hp1 + s_sm.prev_hp2;
+        sum_hfc += fabsf(d2);
+        s_sm.prev_hp2 = s_sm.prev_hp1;
+        s_sm.prev_hp1 = hp;
+
+        float lp = biquad_step(&s_lpf_1800_b, biquad_step(&s_lpf_1800_a, hp));
+        if ((i & 1) == 1) {
+            decim24_new[i >> 1] = lp;
+        }
+        if ((i & 3) == 3) {
+            s_sm.track_lpf_state += t_alpha * (lp - s_sm.track_lpf_state);
+            decim12_new[i >> 2] = use_track_lpf ? (0.5f * lp + 0.5f * s_sm.track_lpf_state) : lp;
+        }
+    }
+
+    float hop_rms = sqrtf(sum_sq / (float)n48);
+    float hop_hfc = sum_hfc / (float)n48;
+    g_telem.rms  = hop_rms;
+    g_telem.peak = peak;
+
+    // Feature #5: 1-Second Auto Noise-Floor & 50/60 Hz Hum Calibrator
+    if (s_calib_req) {
+        s_calib_req = false;
+        s_calib_hops = (int)(1000.0f / dt_ms);
+        s_calib_rms_sum = 0.0f;
+        s_calib_50_r = s_calib_50_i = s_calib_60_r = s_calib_60_i = 0.0f;
+        g_telem.calib_busy = true;
+    }
+    if (s_calib_hops > 0) {
+        s_calib_rms_sum += hop_rms;
+        // Track 50 Hz & 60 Hz hum energy on raw 12 kHz signal
+        static const float w50 = 2.0f * (float)M_PI * 50.0f / 12000.0f;
+        static const float w60 = 2.0f * (float)M_PI * 60.0f / 12000.0f;
+        static float p50 = 0.0f, p60 = 0.0f;
+        for (int i = 0; i < n12; i++) {
+            s_calib_50_r += decim12_new[i] * cosf(p50);
+            s_calib_50_i += decim12_new[i] * sinf(p50);
+            s_calib_60_r += decim12_new[i] * cosf(p60);
+            s_calib_60_i += decim12_new[i] * sinf(p60);
+            p50 += w50; if (p50 > 6.283185f) p50 -= 6.283185f;
+            p60 += w60; if (p60 > 6.283185f) p60 -= 6.283185f;
+        }
+        if (--s_calib_hops == 0) {
+            float avg_floor = s_calib_rms_sum / (1000.0f / dt_ms);
+            float go = avg_floor * 6.5f;
+            float gc = avg_floor * 2.8f;
+            if (go < 0.006f) go = 0.006f;
+            if (go > 0.050f) go = 0.050f;
+            if (gc < 0.002f) gc = 0.002f;
+            if (gc > go * 0.5f) gc = go * 0.5f;
+            g_params.gate_open_rms  = go;
+            g_params.gate_close_rms = gc;
+
+            float m50 = sqrtf(s_calib_50_r * s_calib_50_r + s_calib_50_i * s_calib_50_i);
+            float m60 = sqrtf(s_calib_60_r * s_calib_60_r + s_calib_60_i * s_calib_60_i);
+            if (avg_floor > 0.0015f) {
+                g_params.hum_notch_hz = (m50 >= m60) ? 50 : 60;
+            }
+            g_telem.calib_busy = false;
+            char msg[128];
+            snprintf(msg, sizeof(msg), "[P4] Calibrated! floor=%.5f -> gate=%.4f/%.4f notch=%uHz",
+                     avg_floor, go, gc, (unsigned)g_params.hum_notch_hz);
+            gs_sdio_send_log(msg);
+        }
+    }
+
+    // Feature #2: Real-Time Timbre & Pick-Position Expression (Spectral Centroid -> CC#74 + Aftertouch)
+    float raw_bright = hop_hfc / (hop_rms + 0.002f);
+    s_timbre_smooth = 0.85f * s_timbre_smooth + 0.15f * raw_bright;
+    int bright_cc = (int)(s_timbre_smooth * 380.0f);
+    if (bright_cc < 0) bright_cc = 0;
+    if (bright_cc > 127) bright_cc = 127;
+    g_telem.timbre_brightness = (uint8_t)bright_cc;
+
+    if (g_params.timbre_cc_en && (++s_timbre_div >= (int)(8.0f / dt_ms))) {
+        s_timbre_div = 0;
+        if (s_sm.note_active || g_telem.poly_count > 0) {
+            if (abs(bright_cc - (int)s_last_timbre_cc) >= 2) {
+                gs_midi_cc(ch, 74, (uint8_t)bright_cc);
+                s_last_timbre_cc = (uint8_t)bright_cc;
+            }
+            int at = (int)(sqrtf(hop_rms) * 180.0f);
+            if (at > 127) at = 127;
+            if (abs(at - (int)s_last_aftertouch) >= 2) {
+                gs_midi_channel_pressure(ch, (uint8_t)at);
+                s_last_aftertouch = (uint8_t)at;
+            }
+        }
+    }
+
+    // Update 24 kHz & 12 kHz sliding history buffers
+    memmove(s_decim24_hist, s_decim24_hist + n24, (DECIM24_HIST_LEN - n24) * sizeof(float));
+    memcpy(s_decim24_hist + (DECIM24_HIST_LEN - n24), decim24_new, n24 * sizeof(float));
+
+    memmove(s_decim_hist, s_decim_hist + n12, (DECIM_HIST_LEN - n12) * sizeof(float));
+    memcpy(s_decim_hist + (DECIM_HIST_LEN - n12), decim12_new, n12 * sizeof(float));
+
+    // Stage 2: Dispatch Polyphonic vs. Ultra-Low-Latency Monophonic Engine
+    if (cur_mode == GS_MODE_POLYPHONIC) {
+        dsp_poly_process_block_12k(decim12_new, n12, hop_rms, ch);
+    } else {
+        g_telem.poly_count = 0;
+        pitch_result_t pr = {0};
+        uint8_t scale = 0;
+        float gate_level = (hop_rms > s_sm.env_gate) ? hop_rms : s_sm.env_gate;
+
+        if (gate_level >= g_params.gate_close_rms) {
+            float ct = (s_sm.attack_window_hops > 0) ? (g_params.clarity_thresh - 0.08f) : g_params.clarity_thresh;
+            pr = estimate_pitch_hybrid(s_decim_hist, ct, true, &scale);
+
+            if (s_sm.comb_hops_left > 0 && s_sm.comb_tau_12k >= MIN_LAG_12K) {
+                bool still_old = (!pr.valid) || (pr.clarity < 0.86f) ||
+                                 (abs(pr.best_tau - s_sm.comb_tau_12k) <= 3);
+                if (still_old) {
+                    int ctau = s_sm.comb_tau_12k;
+                    for (int i = 0; i < ctau; i++) s_comb_hist[i] = 0.0f;
+                    for (int i = ctau; i < DECIM_HIST_LEN; i++) {
+                        s_comb_hist[i] = s_decim_hist[i] - 0.85f * s_decim_hist[i - ctau];
+                    }
+                    uint8_t comb_sc = 0;
+                    pitch_result_t pr_comb = estimate_pitch_hybrid(s_comb_hist, ct, false, &comb_sc);
+                    if (pr_comb.valid && pr_comb.clarity >= 0.78f && abs(pr_comb.best_tau - ctau) > 4) {
+                        pr = pr_comb;
+                        scale = comb_sc;
+                        s_sm.comb_hops_left = 0;
+                    }
+                }
+            }
+            g_telem.active_scale = scale;
+        }
+
+        bool just_onset = false;
+        update_midi_state_machine(hop_rms, peak, hop_hfc, &just_onset, &pr);
+        (void)just_onset;
+    }
+
+    // Stage 3: Step Guitar-Driven Tempo-Synced MIDI Arpeggiator
+    gs_fx_tick_ms(ch, dt_ms);
+}
+
 static void dsp_core1_task(void *arg)
 {
     (void)arg;
     g_audio_rb.consumer_task = xTaskGetCurrentTaskHandle();
 
-    // Design minimum-phase conditioning filters @ 48 kHz
     biquad_design_hpf(&s_hpf_65,     65.0f,   (float)GS_SAMPLE_RATE_HZ, 0.70710678f);
     biquad_design_lpf(&s_lpf_1800_a, 1800.0f, (float)GS_SAMPLE_RATE_HZ, 0.54119610f);
     biquad_design_lpf(&s_lpf_1800_b, 1800.0f, (float)GS_SAMPLE_RATE_HZ, 1.30656296f);
+    dsp_poly_init();
 
-    ESP_LOGI(TAG, "Core %d PIE-SIMD DSP v2 ACTIVE (Comb-Notch + 24kHz High-Fret + YIN/MPM + TrackLPF)",
-             xPortGetCoreID());
+    ESP_LOGI(TAG, "Core %d GuitarSynth Pro DSP ACTIVE (Mono+Poly+Timbre+Arp+Scale+SubHop)", xPortGetCoreID());
 
     for (;;) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(10));
 
         while (gs_audio_rb_available(&g_audio_rb) >= GS_HOP_SAMPLES_48K) {
             uint32_t cyc_start = esp_cpu_get_cycle_count();
-
             gs_audio_rb_pop(&g_audio_rb, s_hop_48k, GS_HOP_SAMPLES_48K);
 
-            // Stage 1: 48 kHz HPF + RMS/Peak + >3kHz 2nd-diff HFC + LPF -> 24 kHz & 12 kHz streams
-            float sum_sq = 0.0f;
-            float sum_hfc = 0.0f;
-            float peak = 0.0f;
-            float decim24_new[GS_HOP_SAMPLES_24K];
-            float decim12_new[GS_HOP_SAMPLES_12K];
-
-            // Upgrade #4: Apply gentle pitch-tracking LPF ONLY during steady sustain
-            bool use_track_lpf = (s_sm.note_active && s_sm.attack_window_hops == 0 && s_sm.track_lpf_alpha < 0.99f);
-            float t_alpha = use_track_lpf ? s_sm.track_lpf_alpha : 1.0f;
-
-            for (int i = 0; i < GS_HOP_SAMPLES_48K; i++) {
-                float x = (float)s_hop_48k[i] * (1.0f / 32768.0f);
-                float hp = biquad_step(&s_hpf_65, x);
-                float a = fabsf(hp);
-                if (a > peak) peak = a;
-                sum_sq += hp * hp;
-
-                float d2 = hp - 2.0f * s_sm.prev_hp1 + s_sm.prev_hp2;
-                sum_hfc += fabsf(d2);
-                s_sm.prev_hp2 = s_sm.prev_hp1;
-                s_sm.prev_hp1 = hp;
-
-                float lp = biquad_step(&s_lpf_1800_b, biquad_step(&s_lpf_1800_a, hp));
-                if ((i & 1) == 1) {
-                    decim24_new[i >> 1] = lp;
-                }
-                if ((i & 3) == 3) {
-                    // Blend 50% pitch-tracking LPF during sustain to kill fret buzz while keeping hammer-on responsiveness
-                    s_sm.track_lpf_state += t_alpha * (lp - s_sm.track_lpf_state);
-                    decim12_new[i >> 2] = use_track_lpf ? (0.5f * lp + 0.5f * s_sm.track_lpf_state) : lp;
-                }
+            if (g_params.subhop_en) {
+                // Feature #5: 0.5 ms overlapped sub-hopping (2 x 24 samples @ 48 kHz)
+                process_audio_chunk(s_hop_48k,      24, 0.5f);
+                process_audio_chunk(s_hop_48k + 24, 24, 0.5f);
+            } else {
+                process_audio_chunk(s_hop_48k, GS_HOP_SAMPLES_48K, 1.0f);
             }
 
-            float hop_rms = sqrtf(sum_sq * (1.0f / (float)GS_HOP_SAMPLES_48K));
-            float hop_hfc = sum_hfc * (1.0f / (float)GS_HOP_SAMPLES_48K);
-            g_telem.rms  = hop_rms;
-            g_telem.peak = peak;
-
-            // Update 24 kHz & 12 kHz sliding history buffers
-            memmove(s_decim24_hist, s_decim24_hist + GS_HOP_SAMPLES_24K,
-                    (DECIM24_HIST_LEN - GS_HOP_SAMPLES_24K) * sizeof(float));
-            memcpy(s_decim24_hist + (DECIM24_HIST_LEN - GS_HOP_SAMPLES_24K),
-                   decim24_new, GS_HOP_SAMPLES_24K * sizeof(float));
-
-            memmove(s_decim_hist, s_decim_hist + GS_HOP_SAMPLES_12K,
-                    (DECIM_HIST_LEN - GS_HOP_SAMPLES_12K) * sizeof(float));
-            memcpy(s_decim_hist + (DECIM_HIST_LEN - GS_HOP_SAMPLES_12K),
-                   decim12_new, GS_HOP_SAMPLES_12K * sizeof(float));
-
-            // Stage 2: Hybrid YIN+MPM PIE-SIMD Pitch Estimation + Upgrade #1 Arpeggio Comb-Notch
-            pitch_result_t pr = {0};
-            uint8_t scale = 0;
-            float gate_level = (hop_rms > s_sm.env_gate) ? hop_rms : s_sm.env_gate;
-
-            if (gate_level >= g_params.gate_close_rms) {
-                float ct = (s_sm.attack_window_hops > 0) ? (g_params.clarity_thresh - 0.08f) : g_params.clarity_thresh;
-                pr = estimate_pitch_hybrid(s_decim_hist, ct, true, &scale);
-
-                // Upgrade #1: If we just picked a new arpeggio string while an old string (comb_tau_12k)
-                // is still ringing loudly, cancel the old string's fundamental + ALL harmonics with a
-                // 2-tap comb notch y[n] = x[n] - 0.85 * x[n - comb_tau] and check for the new note!
-                if (s_sm.comb_hops_left > 0 && s_sm.comb_tau_12k >= MIN_LAG_12K) {
-                    bool still_old = (!pr.valid) || (pr.clarity < 0.86f) ||
-                                     (abs(pr.best_tau - s_sm.comb_tau_12k) <= 3);
-                    if (still_old) {
-                        int ctau = s_sm.comb_tau_12k;
-                        for (int i = 0; i < ctau; i++) {
-                            s_comb_hist[i] = 0.0f;
-                        }
-                        for (int i = ctau; i < DECIM_HIST_LEN; i++) {
-                            s_comb_hist[i] = s_decim_hist[i] - 0.85f * s_decim_hist[i - ctau];
-                        }
-                        uint8_t comb_sc = 0;
-                        pitch_result_t pr_comb = estimate_pitch_hybrid(s_comb_hist, ct, false, &comb_sc);
-                        if (pr_comb.valid && pr_comb.clarity >= 0.78f &&
-                            abs(pr_comb.best_tau - ctau) > 4) {
-                            pr = pr_comb;
-                            scale = comb_sc;
-                            s_sm.comb_hops_left = 0; // Cleanly locked onto the new arpeggio string!
-                        }
-                    }
-                }
-                g_telem.active_scale = scale;
-            }
-
-            // Stage 3: Update Guitar-Aware MIDI State Machine
-            bool just_onset = false;
-            update_midi_state_machine(hop_rms, peak, hop_hfc, &just_onset, &pr);
-            (void)just_onset;
-
-            // Cycle Profiling @ 400 MHz
             uint32_t cyc = esp_cpu_get_cycle_count() - cyc_start;
             uint32_t us  = cyc / 400U;
             g_telem.dsp_cycles_last = cyc;

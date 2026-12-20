@@ -308,6 +308,7 @@ static void delayed_reboot_task(void *arg)
 static esp_err_t index_get_handler(httpd_req_t *req)
 {
     httpd_resp_set_type(req, "text/html");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store, no-cache, must-revalidate");
     return httpd_resp_send(req, webui_html_start, webui_html_end - webui_html_start - 1);
 }
 
@@ -356,16 +357,29 @@ static esp_err_t status_get_handler(httpd_req_t *req)
     }
     esc_logs[ei] = '\0';
 
-    static char resp[LOG_RING_SIZE + 1024];
+    char poly_arr[64] = "[]";
+    if (s_telem.poly_count > 0) {
+        int po = snprintf(poly_arr, sizeof(poly_arr), "[");
+        for (int i = 0; i < s_telem.poly_count && i < 6; i++) {
+            po += snprintf(poly_arr + po, sizeof(poly_arr) - po, "%s%u", i ? "," : "", (unsigned)s_telem.poly_notes[i]);
+        }
+        snprintf(poly_arr + po, sizeof(poly_arr) - po, "]");
+    }
+
+    static char resp[LOG_RING_SIZE + 1536];
     int n = snprintf(resp, sizeof(resp),
         "{\"sdio_ok\":%s,\"wifi_mode\":\"%s\",\"ip\":\"%s\","
-        "\"nux_streaming\":%s,\"midi_mounted\":%s,\"sustain_hold\":%s,"
+        "\"nux_streaming\":%s,\"midi_mounted\":%s,\"sustain_hold\":%s,\"calib_busy\":%s,"
         "\"rms\":%.5f,\"peak\":%.5f,\"detected_hz\":%.2f,\"clarity\":%.3f,\"cents_offset\":%.1f,"
-        "\"active_note\":%d,\"active_scale\":%u,\"dsp_us_last\":%lu,\"dsp_us_max\":%lu,"
+        "\"active_note\":%d,\"active_scale\":%u,\"timbre_brightness\":%u,\"poly_notes\":%s,"
+        "\"dsp_us_last\":%lu,\"dsp_us_max\":%lu,"
         "\"usb_isoc_pkts\":%lu,\"usb_isoc_errors\":%lu,\"midi_tx_count\":%lu,"
         "\"raw_l_peak\":%ld,\"raw_r_peak\":%ld,"
         "\"params\":{\"mode\":%u,\"input_chan\":%u,\"midi_channel\":%u,\"pitch_bend_range\":%u,"
         "\"expr_cc_num\":%u,\"transpose_semis\":%d,\"harmony_semi\":%d,\"vel_curve\":%u,"
+        "\"timbre_cc_en\":%u,\"scale_en\":%u,\"scale_root\":%u,\"scale_type\":%u,"
+        "\"arp_en\":%u,\"arp_bpm\":%u,\"arp_pattern\":%u,\"arp_octaves\":%u,\"arp_div\":%u,"
+        "\"hum_notch_hz\":%u,\"subhop_en\":%u,\"active_slot\":%u,"
         "\"gate_open_rms\":%.4f,\"gate_close_rms\":%.4f,"
         "\"onset_ratio\":%.2f,\"clarity_thresh\":%.3f},"
         "\"logs\":\"%s\"}",
@@ -373,8 +387,10 @@ static esp_err_t status_get_handler(httpd_req_t *req)
         (s_telem.flags & 0x01) ? "true" : "false",
         (s_telem.flags & 0x02) ? "true" : "false",
         (s_telem.flags & 0x04) ? "true" : "false",
+        (s_telem.flags & 0x08) ? "true" : "false",
         s_telem.rms, s_telem.peak, s_telem.detected_hz, s_telem.clarity, s_telem.cents_offset,
         (int)s_telem.active_note, (unsigned)s_telem.active_scale,
+        (unsigned)s_telem.timbre_brightness, poly_arr,
         (unsigned long)s_telem.dsp_us_last, (unsigned long)s_telem.dsp_us_max,
         (unsigned long)s_telem.usb_isoc_pkts, (unsigned long)s_telem.usb_isoc_errors,
         (unsigned long)s_telem.midi_tx_count,
@@ -384,6 +400,12 @@ static esp_err_t status_get_handler(httpd_req_t *req)
         (unsigned)s_telem.params.expr_cc_num,
         (int)s_telem.params.transpose_semis, (int)s_telem.params.harmony_semi,
         (unsigned)s_telem.params.vel_curve,
+        (unsigned)s_telem.params.timbre_cc_en, (unsigned)s_telem.params.scale_en,
+        (unsigned)s_telem.params.scale_root, (unsigned)s_telem.params.scale_type,
+        (unsigned)s_telem.params.arp_en, (unsigned)s_telem.params.arp_bpm,
+        (unsigned)s_telem.params.arp_pattern, (unsigned)s_telem.params.arp_octaves,
+        (unsigned)s_telem.params.arp_div, (unsigned)s_telem.params.hum_notch_hz,
+        (unsigned)s_telem.params.subhop_en, (unsigned)s_telem.params.active_slot,
         s_telem.params.gate_open_rms, s_telem.params.gate_close_rms,
         s_telem.params.onset_ratio, s_telem.params.clarity_thresh,
         esc_logs);
@@ -404,9 +426,22 @@ static esp_err_t cmd_post_handler(httpd_req_t *req)
     return httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
 }
 
+static esp_err_t slot_post_handler(httpd_req_t *req)
+{
+    char q[48] = {0}, op_s[8] = {0}, sl_s[8] = {0};
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK &&
+        httpd_query_key_value(q, "op", op_s, sizeof(op_s)) == ESP_OK &&
+        httpd_query_key_value(q, "slot", sl_s, sizeof(sl_s)) == ESP_OK) {
+        uint8_t pl[2] = { (uint8_t)atoi(op_s), (uint8_t)atoi(sl_s) };
+        sdio_send_frame(GS_MSG_SLOT_OP, pl, 2);
+    }
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
+}
+
 static esp_err_t params_post_handler(httpd_req_t *req)
 {
-    char body[512] = {0};
+    char body[768] = {0};
     int len = req->content_len < (int)sizeof(body) - 1 ? req->content_len : (int)sizeof(body) - 1;
     int r = httpd_req_recv(req, body, len);
     if (r > 0) {
@@ -420,6 +455,17 @@ static esp_err_t params_post_handler(httpd_req_t *req)
         if (json_get_num(body, "transpose_semis", &v))  wp.transpose_semis = (int8_t)v;
         if (json_get_num(body, "harmony_semi", &v))     wp.harmony_semi = (int8_t)v;
         if (json_get_num(body, "vel_curve", &v))        wp.vel_curve = (uint8_t)v;
+        if (json_get_num(body, "timbre_cc_en", &v))     wp.timbre_cc_en = (uint8_t)v;
+        if (json_get_num(body, "scale_en", &v))         wp.scale_en = (uint8_t)v;
+        if (json_get_num(body, "scale_root", &v))       wp.scale_root = (uint8_t)v;
+        if (json_get_num(body, "scale_type", &v))       wp.scale_type = (uint8_t)v;
+        if (json_get_num(body, "arp_en", &v))           wp.arp_en = (uint8_t)v;
+        if (json_get_num(body, "arp_bpm", &v))          wp.arp_bpm = (uint8_t)v;
+        if (json_get_num(body, "arp_pattern", &v))      wp.arp_pattern = (uint8_t)v;
+        if (json_get_num(body, "arp_octaves", &v))      wp.arp_octaves = (uint8_t)v;
+        if (json_get_num(body, "arp_div", &v))          wp.arp_div = (uint8_t)v;
+        if (json_get_num(body, "hum_notch_hz", &v))     wp.hum_notch_hz = (uint8_t)v;
+        if (json_get_num(body, "subhop_en", &v))        wp.subhop_en = (uint8_t)v;
         if (json_get_num(body, "gate_open_rms", &v))    wp.gate_open_rms = (float)v;
         if (json_get_num(body, "gate_close_rms", &v))   wp.gate_close_rms = (float)v;
         if (json_get_num(body, "onset_ratio", &v))      wp.onset_ratio = (float)v;
@@ -518,6 +564,7 @@ static void start_http_server(void)
     static const httpd_uri_t u_idx  = { .uri = "/",           .method = HTTP_GET,  .handler = index_get_handler };
     static const httpd_uri_t u_stat = { .uri = "/api/status", .method = HTTP_GET,  .handler = status_get_handler };
     static const httpd_uri_t u_cmd  = { .uri = "/api/cmd",    .method = HTTP_POST, .handler = cmd_post_handler };
+    static const httpd_uri_t u_slot = { .uri = "/api/slot",   .method = HTTP_POST, .handler = slot_post_handler };
     static const httpd_uri_t u_prm  = { .uri = "/api/params", .method = HTTP_POST, .handler = params_post_handler };
     static const httpd_uri_t u_wifi = { .uri = "/api/wifi",   .method = HTTP_POST, .handler = wifi_post_handler };
     static const httpd_uri_t u_ota  = { .uri = "/api/ota/c6", .method = HTTP_POST, .handler = ota_c6_post_handler };
@@ -525,6 +572,7 @@ static void start_http_server(void)
     httpd_register_uri_handler(srv, &u_idx);
     httpd_register_uri_handler(srv, &u_stat);
     httpd_register_uri_handler(srv, &u_cmd);
+    httpd_register_uri_handler(srv, &u_slot);
     httpd_register_uri_handler(srv, &u_prm);
     httpd_register_uri_handler(srv, &u_wifi);
     httpd_register_uri_handler(srv, &u_ota);

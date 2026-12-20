@@ -70,14 +70,14 @@ static void midi_io_task(void *arg)
             if (tud_midi_packet_read(rx_pkt)) {
                 uint8_t status = rx_pkt[1] & 0xF0;
                 if (status == 0xC0) {
-                    // Program Change: 0 = Expressive, 1 = Chromatic
+                    // Program Change: 0..7 loads NVS preset slot (falls back to Expressive/Chromatic/Poly)
                     uint8_t prog = rx_pkt[2];
-                    if (prog == 0) {
-                        gs_params_load_preset(GS_MODE_EXPRESSIVE);
-                        ESP_LOGI(TAG, "MIDI PC 0 -> Preset: EXPRESSIVE (Pitch Bend/Vibrato)");
-                    } else if (prog == 1) {
-                        gs_params_load_preset(GS_MODE_CHROMATIC);
-                        ESP_LOGI(TAG, "MIDI PC 1 -> Preset: CHROMATIC (Quantized)");
+                    if (prog < 8) {
+                        if (!gs_params_load_slot(prog)) {
+                            gs_params_load_preset(prog == 0 ? GS_MODE_EXPRESSIVE :
+                                                  (prog == 2 ? GS_MODE_POLYPHONIC : GS_MODE_CHROMATIC));
+                        }
+                        ESP_LOGI(TAG, "MIDI PC %u -> Loaded Preset Slot %u", prog, prog);
                     }
                 }
             }
@@ -137,4 +137,10 @@ void gs_midi_pitch_bend(uint8_t ch, int16_t bend_14bit)
 void gs_midi_cc(uint8_t ch, uint8_t cc, uint8_t val)
 {
     gs_midi_q_push(&g_midi_q, 0x0B, (uint8_t)(0xB0 | (ch & 0x0F)), cc & 0x7F, val & 0x7F);
+}
+
+void gs_midi_channel_pressure(uint8_t ch, uint8_t pressure)
+{
+    // USB-MIDI CIN 0x0D = 2-byte Channel Pressure (Aftertouch)
+    gs_midi_q_push(&g_midi_q, 0x0D, (uint8_t)(0xD0 | (ch & 0x0F)), pressure & 0x7F, 0);
 }

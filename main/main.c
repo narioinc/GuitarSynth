@@ -31,8 +31,19 @@ void gs_params_load_preset(gs_play_mode_t mode)
     g_params.input_chan       = GS_CHAN_MIX;
     g_params.transpose_semis  = 0;
     g_params.harmony_semi     = 0;
-    g_params.vel_curve        = (mode == GS_MODE_CHROMATIC) ? 1 : 0; // Punchy for Chromatic, Dynamic for Expressive
+    g_params.vel_curve        = (mode == GS_MODE_CHROMATIC) ? 1 : 0;
     g_params.sustain_hold     = false;
+    g_params.timbre_cc_en     = false;
+    g_params.scale_en         = false;
+    g_params.scale_root       = 4;        // E
+    g_params.scale_type       = 2;        // Minor Pentatonic
+    g_params.arp_en           = false;
+    g_params.arp_bpm          = 120;
+    g_params.arp_pattern      = 0;        // Up
+    g_params.arp_octaves      = 1;
+    g_params.arp_div          = 1;        // 1/16 note
+    g_params.hum_notch_hz     = 0;
+    g_params.subhop_en        = false;
 
     if (mode == GS_MODE_EXPRESSIVE) {
         g_params.pitch_bend_range = 2;    // ±2 semitones (matches Surge XT default!)
@@ -52,8 +63,9 @@ void gs_params_load_preset(gs_play_mode_t mode)
     }
 }
 
-bool gs_params_save_nvs(void)
+bool gs_params_save_slot(uint8_t slot)
 {
+    slot &= 0x07;
     nvs_handle_t h;
     if (nvs_open("gs_cfg", NVS_READWRITE, &h) != ESP_OK) return false;
     gs_wire_params_t wp = {
@@ -65,29 +77,48 @@ bool gs_params_save_nvs(void)
         .transpose_semis  = g_params.transpose_semis,
         .harmony_semi     = g_params.harmony_semi,
         .vel_curve        = g_params.vel_curve,
+        .timbre_cc_en     = g_params.timbre_cc_en ? 1 : 0,
+        .scale_en         = g_params.scale_en ? 1 : 0,
+        .scale_root       = g_params.scale_root,
+        .scale_type       = g_params.scale_type,
+        .arp_en           = g_params.arp_en ? 1 : 0,
+        .arp_bpm          = g_params.arp_bpm,
+        .arp_pattern      = g_params.arp_pattern,
+        .arp_octaves      = g_params.arp_octaves,
+        .arp_div          = g_params.arp_div,
+        .hum_notch_hz     = g_params.hum_notch_hz,
+        .subhop_en        = g_params.subhop_en ? 1 : 0,
+        .active_slot      = slot,
         .gate_open_rms    = g_params.gate_open_rms,
         .gate_close_rms   = g_params.gate_close_rms,
         .onset_ratio      = g_params.onset_ratio,
         .clarity_thresh   = g_params.clarity_thresh,
     };
-    esp_err_t e1 = nvs_set_blob(h, "params", &wp, sizeof(wp));
+    char key[12];
+    snprintf(key, sizeof(key), "slot_%u", (unsigned)slot);
+    esp_err_t e1 = nvs_set_blob(h, key, &wp, sizeof(wp));
+    nvs_set_u8(h, "last_slot", slot);
     esp_err_t e2 = nvs_commit(h);
     nvs_close(h);
-    ESP_LOGI(TAG, "Saved preset to NVS flash (%s)", esp_err_to_name(e1 == ESP_OK ? e2 : e1));
+    g_params.active_slot = slot;
+    ESP_LOGI(TAG, "Saved Preset Slot %u to NVS (%s)", (unsigned)(slot + 1), esp_err_to_name(e1 == ESP_OK ? e2 : e1));
     return (e1 == ESP_OK && e2 == ESP_OK);
 }
 
-bool gs_params_load_nvs(void)
+bool gs_params_load_slot(uint8_t slot)
 {
+    slot &= 0x07;
     nvs_handle_t h;
     if (nvs_open("gs_cfg", NVS_READONLY, &h) != ESP_OK) return false;
+    char key[12];
+    snprintf(key, sizeof(key), "slot_%u", (unsigned)slot);
     gs_wire_params_t wp = {0};
     size_t sz = sizeof(wp);
-    esp_err_t err = nvs_get_blob(h, "params", &wp, &sz);
+    esp_err_t err = nvs_get_blob(h, key, &wp, &sz);
     nvs_close(h);
     if (err != ESP_OK || sz != sizeof(wp)) return false;
 
-    g_params.mode             = (wp.mode == 1) ? GS_MODE_CHROMATIC : GS_MODE_EXPRESSIVE;
+    g_params.mode             = (wp.mode <= 2) ? (gs_play_mode_t)wp.mode : GS_MODE_CHROMATIC;
     g_params.input_chan       = (wp.input_chan <= 2) ? (gs_input_chan_t)wp.input_chan : GS_CHAN_MIX;
     g_params.midi_channel     = wp.midi_channel & 0x0F;
     g_params.pitch_bend_range = (wp.pitch_bend_range >= 1 && wp.pitch_bend_range <= 24) ? wp.pitch_bend_range : 2;
@@ -95,12 +126,24 @@ bool gs_params_load_nvs(void)
     g_params.transpose_semis  = (wp.transpose_semis >= -24 && wp.transpose_semis <= 24) ? wp.transpose_semis : 0;
     g_params.harmony_semi     = (wp.harmony_semi >= -12 && wp.harmony_semi <= 12) ? wp.harmony_semi : 0;
     g_params.vel_curve        = (wp.vel_curve <= 2) ? wp.vel_curve : 0;
+    g_params.timbre_cc_en     = (wp.timbre_cc_en != 0);
+    g_params.scale_en         = (wp.scale_en != 0);
+    g_params.scale_root       = wp.scale_root % 12;
+    g_params.scale_type       = (wp.scale_type < 6) ? wp.scale_type : 0;
+    g_params.arp_en           = (wp.arp_en != 0);
+    g_params.arp_bpm          = (wp.arp_bpm >= 40 && wp.arp_bpm <= 240) ? wp.arp_bpm : 120;
+    g_params.arp_pattern      = (wp.arp_pattern <= 3) ? wp.arp_pattern : 0;
+    g_params.arp_octaves      = (wp.arp_octaves >= 2) ? 2 : 1;
+    g_params.arp_div          = (wp.arp_div != 0) ? 1 : 0;
+    g_params.hum_notch_hz     = (wp.hum_notch_hz == 50 || wp.hum_notch_hz == 60) ? wp.hum_notch_hz : 0;
+    g_params.subhop_en        = (wp.subhop_en != 0);
+    g_params.active_slot      = slot;
     g_params.gate_open_rms    = wp.gate_open_rms;
     g_params.gate_close_rms   = wp.gate_close_rms;
     g_params.onset_ratio      = wp.onset_ratio;
     g_params.clarity_thresh   = wp.clarity_thresh;
-    ESP_LOGI(TAG, "Loaded saved preset from NVS (mode=%u, transpose=%d, harm=%d, vel=%u)",
-             wp.mode, (int)wp.transpose_semis, (int)wp.harmony_semi, wp.vel_curve);
+    ESP_LOGI(TAG, "Loaded Preset Slot %u (mode=%u, arp=%u, scale=%u, poly=%d)",
+             (unsigned)(slot + 1), wp.mode, wp.arp_en, wp.scale_en, wp.mode == 2);
     return true;
 }
 
@@ -224,7 +267,16 @@ void app_main(void)
     }
 
     gs_params_load_preset(GS_MODE_CHROMATIC);
-    gs_params_load_nvs(); // Restore user's saved settings if present in NVS flash
+    // Restore last saved preset slot if present in NVS flash
+    {
+        uint8_t last_slot = 0;
+        nvs_handle_t h;
+        if (nvs_open("gs_cfg", NVS_READONLY, &h) == ESP_OK) {
+            nvs_get_u8(h, "last_slot", &last_slot);
+            nvs_close(h);
+        }
+        gs_params_load_slot(last_slot);
+    }
 
     // 1. Core 1: Start isolated PIE-SIMD DSP Pitch Engine first
     dsp_pitch_engine_init();

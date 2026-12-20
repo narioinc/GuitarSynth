@@ -33,6 +33,7 @@ extern "C" {
 typedef enum {
     GS_MODE_EXPRESSIVE = 0,  // Smooth Pitch Bend / Vibrato / Legato slides
     GS_MODE_CHROMATIC  = 1,  // Quantized semitones (tight for arps/bass synths)
+    GS_MODE_POLYPHONIC = 2,  // 48-note Constant-Q Resonator Bank (play real chords!)
 } gs_play_mode_t;
 
 typedef enum {
@@ -52,6 +53,18 @@ typedef struct {
     volatile int8_t          harmony_semi;      // 0=off, -12, +3, +4, +7, +12
     volatile uint8_t         vel_curve;         // 0=Dynamic, 1=Punchy, 2=Fixed 110
     volatile bool            sustain_hold;      // MIDI CC#64 Sustain Pedal Hold
+    volatile bool            timbre_cc_en;      // Spectral Centroid -> CC#74 + Aftertouch
+    volatile bool            scale_en;          // Scale Quantizer enable
+    volatile uint8_t         scale_root;        // 0..11 (C..B)
+    volatile uint8_t         scale_type;        // 0..5
+    volatile bool            arp_en;            // Guitar-driven MIDI Arpeggiator
+    volatile uint8_t         arp_bpm;           // 60..220 BPM
+    volatile uint8_t         arp_pattern;       // 0=Up, 1=Down, 2=UpDown, 3=Random
+    volatile uint8_t         arp_octaves;       // 1..2
+    volatile uint8_t         arp_div;           // 0=1/8, 1=1/16
+    volatile uint8_t         hum_notch_hz;      // 0=Off, 50, 60
+    volatile bool            subhop_en;         // 0.5 ms overlapped sub-hop mode
+    volatile uint8_t         active_slot;       // 0..7 NVS preset slot
     volatile float           gate_open_rms;     // Note-on energy floor (0..1)
     volatile float           gate_close_rms;    // Note-off hysteresis floor (0..1)
     volatile float           onset_ratio;       // Fast/slow RMS ratio for pick retrigger
@@ -82,6 +95,10 @@ typedef struct {
     volatile int32_t  raw_r_peak;        // Raw 32-bit R peak for bit-alignment check
     volatile bool     nux_streaming;
     volatile bool     midi_mounted;
+    volatile bool     calib_busy;
+    volatile uint8_t  poly_count;
+    volatile uint8_t  poly_notes[6];
+    volatile uint8_t  timbre_brightness;
 } gs_telemetry_t;
 
 // ============================================================================
@@ -183,9 +200,10 @@ extern gs_audio_rb_t  g_audio_rb;
 extern gs_midi_q_t    g_midi_q;
 
 void gs_params_load_preset(gs_play_mode_t mode);
-bool gs_params_save_nvs(void);
-bool gs_params_load_nvs(void);
+bool gs_params_save_slot(uint8_t slot);
+bool gs_params_load_slot(uint8_t slot);
 void gs_toggle_sustain_hold(void);
+void gs_request_noise_calib(void);
 
 #ifdef __cplusplus
 }

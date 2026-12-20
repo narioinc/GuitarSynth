@@ -3,46 +3,51 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>GuitarSynth — ESP32-P4 Low-Latency MIDI</title>
+<title>GuitarSynth Pro — ESP32-P4 Low-Latency MIDI</title>
 <style>
-  :root{--bg:#0b0f17;--card:#141b29;--border:#243047;--accent:#38bdf8;--green:#22c55e;--amber:#f59e0b;--red:#ef4444;--text:#e2e8f0;--muted:#94a3b8}
+  :root{--bg:#0b0f17;--card:#141b29;--border:#243047;--accent:#38bdf8;--green:#22c55e;--amber:#f59e0b;--text:#e2e8f0;--muted:#94a3b8}
   *{box-sizing:border-box;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
-  body{margin:0;background:var(--bg);color:var(--text);padding:16px;max-width:1040px;margin-inline:auto}
+  body{margin:0;background:var(--bg);color:var(--text);padding:16px;max-width:1120px;margin-inline:auto}
   header{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:16px}
   h1{margin:0;font-size:1.35rem;letter-spacing:.3px}
   .badges{display:flex;gap:8px;flex-wrap:wrap}
   .badge{padding:4px 10px;border-radius:999px;font-size:.78rem;font-weight:600;background:#1e293b;color:var(--muted);border:1px solid var(--border)}
   .badge.ok{background:#052e16;color:#4ade80;border-color:#166534}
   .badge.warn{background:#451a03;color:#fbbf24;border-color:#92400e}
-  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px}
   .card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px}
-  .card h2{margin:0 0 12px;font-size:.95rem;color:var(--accent);text-transform:uppercase;letter-spacing:.8px}
-  .tuner{text-align:center;padding:8px 0}
-  .note{font-size:3.6rem;font-weight:800;line-height:1;color:#fff}
-  .hz{font-size:1rem;color:var(--muted);margin-top:4px}
-  .bar-wrap{height:10px;background:#0f172a;border-radius:6px;overflow:hidden;margin:10px 0;border:1px solid var(--border)}
+  .card h2{margin:0 0 12px;font-size:.92rem;color:var(--accent);text-transform:uppercase;letter-spacing:.8px;display:flex;justify-content:space-between;align-items:center}
+  .tuner{text-align:center;padding:6px 0}
+  .note{font-size:3.1rem;font-weight:800;line-height:1.1;color:#fff;min-height:3.4rem}
+  .hz{font-size:.92rem;color:var(--muted);margin-top:4px}
+  .bar-wrap{height:9px;background:#0f172a;border-radius:6px;overflow:hidden;margin:8px 0;border:1px solid var(--border)}
   .bar{height:100%;background:linear-gradient(90deg,var(--accent),var(--green));width:0%;transition:width .06s linear}
+  .bar.timbre{background:linear-gradient(90deg,#6366f1,#f59e0b)}
   .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}
   .stat{background:#0f172a;border:1px solid var(--border);border-radius:8px;padding:8px;text-align:center}
-  .stat .v{font-size:1.05rem;font-weight:700;color:#fff}
-  .stat .l{font-size:.7rem;color:var(--muted);text-transform:uppercase}
-  .btn-row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
-  button{background:#1e293b;color:#fff;border:1px solid var(--border);padding:8px 14px;border-radius:8px;cursor:pointer;font-weight:600;font-size:.85rem}
+  .stat .v{font-size:1rem;font-weight:700;color:#fff}
+  .stat .l{font-size:.68rem;color:var(--muted);text-transform:uppercase}
+  .btn-row{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:10px}
+  button{background:#1e293b;color:#fff;border:1px solid var(--border);padding:7px 12px;border-radius:8px;cursor:pointer;font-weight:600;font-size:.82rem}
   button:hover{border-color:var(--accent)}
   button.active{background:var(--accent);color:#04121f;border-color:var(--accent)}
   button.action{background:#1d4ed8;border-color:#2563eb}
-  .ctrl{margin-bottom:10px}
-  .ctrl label{display:flex;justify-content:space-between;font-size:.82rem;color:var(--muted);margin-bottom:3px}
+  button.good{background:#15803d;border-color:#16a34a}
+  .ctrl{margin-bottom:9px}
+  .ctrl label{display:flex;justify-content:space-between;font-size:.8rem;color:var(--muted);margin-bottom:3px}
   .ctrl label span{color:#fff;font-weight:600}
+  .tog{display:flex;justify-content:space-between;align-items:center;background:#0f172a;border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:8px;font-size:.83rem}
+  .tog input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent);cursor:pointer}
   input[type=range]{width:100%;accent-color:var(--accent)}
-  select,input[type=text],input[type=password]{width:100%;background:#0f172a;color:#fff;border:1px solid var(--border);border-radius:6px;padding:7px 9px;font-size:.85rem}
-  pre{background:#070a10;border:1px solid var(--border);border-radius:8px;padding:10px;height:150px;overflow:auto;font-size:.76rem;color:#93c5fd;margin:0;white-space:pre-wrap}
-  .row2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  select,input[type=text],input[type=password]{width:100%;background:#0f172a;color:#fff;border:1px solid var(--border);border-radius:6px;padding:6px 8px;font-size:.82rem}
+  pre{background:#070a10;border:1px solid var(--border);border-radius:8px;padding:10px;height:145px;overflow:auto;font-size:.75rem;color:#93c5fd;margin:0;white-space:pre-wrap}
+  .row2{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}
+  .slots{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:8px}
 </style>
 </head>
 <body>
 <header>
-  <h1>GuitarSynth <span style="color:var(--accent);font-weight:400">ESP32-P4</span></h1>
+  <h1>GuitarSynth <span style="color:var(--accent);font-weight:400">Pro ESP32-P4</span></h1>
   <div class="badges">
     <span id="bLink" class="badge">SDIO: --</span>
     <span id="bNux" class="badge">NUX: --</span>
@@ -53,13 +58,15 @@
 
 <div class="grid">
   <div class="card">
-    <h2>Live Pitch &amp; Latency</h2>
+    <h2>Live Pitch &amp; Telemetry</h2>
     <div class="tuner">
       <div class="note" id="note">---</div>
       <div class="hz" id="hz">0.0 Hz &nbsp;|&nbsp; +0 cents &nbsp;|&nbsp; Clarity 0.00</div>
     </div>
-    <div style="font-size:.75rem;color:var(--muted);display:flex;justify-content:space-between"><span>Input RMS</span><span id="rmsTxt">0.0000</span></div>
+    <div style="font-size:.74rem;color:var(--muted);display:flex;justify-content:space-between"><span>Input RMS</span><span id="rmsTxt">0.0000</span></div>
     <div class="bar-wrap"><div class="bar" id="rmsBar"></div></div>
+    <div style="font-size:.74rem;color:var(--muted);display:flex;justify-content:space-between"><span>Pick Brightness (Timbre CC#74)</span><span id="brTxt">0</span></div>
+    <div class="bar-wrap"><div class="bar timbre" id="brBar"></div></div>
     <div class="stats">
       <div class="stat"><div class="v" id="dspUs">--</div><div class="l">DSP µs (Max)</div></div>
       <div class="stat"><div class="v" id="pkts">--</div><div class="l">USB Pkts / Err</div></div>
@@ -67,93 +74,104 @@
     </div>
     <div class="btn-row" style="margin-top:12px;margin-bottom:0">
       <button id="btnHold" onclick="sendCmd(6)">Sustain Hold (CC#64)</button>
-      <button class="action" onclick="sendCmd(3)">Play Test Arpeggio</button>
+      <button class="action" onclick="sendCmd(3)">Test Arpeggio</button>
       <button onclick="sendCmd(4)">Reset Max µs</button>
     </div>
   </div>
 
   <div class="card">
-    <h2>Playing Mode &amp; DSP Tuning</h2>
+    <h2>Tracking Engine &amp; Voices</h2>
     <div class="btn-row">
-      <button id="btnExpr" onclick="sendCmd(1)">Expressive (Pitch Bend)</button>
-      <button id="btnChrm" onclick="sendCmd(2)">Chromatic (Quantized)</button>
+      <button id="btnExpr" onclick="sendCmd(1)">Expressive</button>
+      <button id="btnChrm" onclick="sendCmd(2)">Chromatic</button>
+      <button id="btnPoly" onclick="sendCmd(7)">Polyphonic Chords</button>
     </div>
-    <div class="row2" style="margin-bottom:10px">
-      <div>
-        <label style="font-size:.78rem;color:var(--muted)">NUX Input Channel</label>
-        <select id="pChan" onchange="pushParams()">
-          <option value="2">L + R Mix</option>
-          <option value="0">Left Only</option>
-          <option value="1">Right Only</option>
-        </select>
-      </div>
-      <div>
-        <label style="font-size:.78rem;color:var(--muted)">Pitch Bend Range</label>
-        <select id="pBend" onchange="pushParams()">
-          <option value="2">±2 Semitones (Surge Default)</option>
-          <option value="12">±12 Semitones</option>
-          <option value="24">±24 Semitones</option>
-        </select>
-      </div>
-    </div>
-    <div class="row2" style="margin-bottom:10px">
-      <div>
-        <label style="font-size:.78rem;color:var(--muted)">Expression CC</label>
-        <select id="pCc" onchange="pushParams()">
-          <option value="0">Off</option>
-          <option value="1">CC#1 (Mod Wheel)</option>
-          <option value="74">CC#74 (Filter Cutoff)</option>
-        </select>
-      </div>
-      <div>
-        <label style="font-size:.78rem;color:var(--muted)">MIDI Channel</label>
-        <select id="pMidiCh" onchange="pushParams()">
-          <option value="0">Ch 1</option><option value="1">Ch 2</option>
-          <option value="2">Ch 3</option><option value="3">Ch 4</option>
-        </select>
-      </div>
-    </div>
-    <div class="row2" style="margin-bottom:10px">
-      <div>
-        <label style="font-size:.78rem;color:var(--muted)">Octave Transpose</label>
+    <div class="row2">
+      <div><label style="font-size:.75rem;color:var(--muted)">Octave Transpose</label>
         <select id="pTrans" onchange="pushParams()">
-          <option value="-24">-2 Octaves (Sub Bass)</option>
-          <option value="-12">-1 Octave (Bass Synth)</option>
-          <option value="0" selected>0 (Guitar Pitch)</option>
-          <option value="12">+1 Octave (Lead)</option>
-          <option value="24">+2 Octaves (Shimmer)</option>
-        </select>
-      </div>
-      <div>
-        <label style="font-size:.78rem;color:var(--muted)">Harmony Voice (2nd Note)</label>
+          <option value="-24">-2 Oct (Sub Bass)</option><option value="-12">-1 Oct (Bass)</option>
+          <option value="0" selected>0 (Guitar)</option><option value="12">+1 Oct (Lead)</option><option value="24">+2 Oct (Shimmer)</option>
+        </select></div>
+      <div><label style="font-size:.75rem;color:var(--muted)">Harmony 2nd Voice</label>
         <select id="pHarm" onchange="pushParams()">
-          <option value="0" selected>Off (Mono)</option>
-          <option value="-12">-1 Octave (Sub-Octave)</option>
-          <option value="7">+7st (Power 5th)</option>
-          <option value="12">+12st (12-String Oct)</option>
-          <option value="4">+4st (Major 3rd)</option>
-          <option value="3">+3st (Minor 3rd)</option>
-        </select>
-      </div>
+          <option value="0" selected>Off</option><option value="-12">-1 Oct (Sub)</option>
+          <option value="7">+7st (Power 5th)</option><option value="12">+12st (12-Str)</option>
+          <option value="4">+4st (Maj 3rd)</option><option value="3">+3st (Min 3rd)</option>
+        </select></div>
     </div>
-    <div class="row2" style="margin-bottom:10px">
-      <div>
-        <label style="font-size:.78rem;color:var(--muted)">Velocity Curve</label>
+    <div class="row2">
+      <div><label style="font-size:.75rem;color:var(--muted)">Velocity Curve</label>
         <select id="pVel" onchange="pushParams()">
-          <option value="0">Dynamic (Expressive)</option>
-          <option value="1">Punchy (Synth Lead)</option>
-          <option value="2">Fixed 110 (Arp / Bass)</option>
-        </select>
-      </div>
-      <div>
-        <label style="font-size:.78rem;color:var(--muted)">Save Settings</label>
-        <button class="action" style="width:100%" onclick="sendCmd(5)">Save to Flash (NVS)</button>
-      </div>
+          <option value="0">Dynamic (Expressive)</option><option value="1">Punchy (Lead)</option><option value="2">Fixed 110 (Arp/Bass)</option>
+        </select></div>
+      <div><label style="font-size:.75rem;color:var(--muted)">Pitch Bend Range</label>
+        <select id="pBend" onchange="pushParams()">
+          <option value="2">±2st (Surge Default)</option><option value="12">±12st</option><option value="24">±24st</option>
+        </select></div>
     </div>
-    <div class="ctrl"><label>Gate Open RMS <span id="vGo">0.008</span></label><input type="range" id="pGo" min="0.002" max="0.080" step="0.001" oninput="uiVal('vGo',this.value)" onchange="pushParams()"></div>
-    <div class="ctrl"><label>Gate Close RMS <span id="vGc">0.007</span></label><input type="range" id="pGc" min="0.001" max="0.040" step="0.001" oninput="uiVal('vGc',this.value)" onchange="pushParams()"></div>
-    <div class="ctrl"><label>Onset Retrigger Ratio <span id="vOn">2.2</span></label><input type="range" id="pOn" min="1.2" max="4.0" step="0.1" oninput="uiVal('vOn',this.value)" onchange="pushParams()"></div>
-    <div class="ctrl"><label>Pitch Clarity Threshold <span id="vCl">0.85</span></label><input type="range" id="pCl" min="0.65" max="0.96" step="0.01" oninput="uiVal('vCl',this.value)" onchange="pushParams()"></div>
+    <div class="row2">
+      <div><label style="font-size:.75rem;color:var(--muted)">NUX Input Channel</label>
+        <select id="pChan" onchange="pushParams()">
+          <option value="2">L + R Mix</option><option value="0">Left Only</option><option value="1">Right Only</option>
+        </select></div>
+      <div><label style="font-size:.75rem;color:var(--muted)">MIDI Channel</label>
+        <select id="pMidiCh" onchange="pushParams()">
+          <option value="0">Ch 1</option><option value="1">Ch 2</option><option value="2">Ch 3</option><option value="3">Ch 4</option>
+        </select></div>
+    </div>
+    <div class="tog"><span>Timbre Expression (CC#74 + Aftertouch)</span><input type="checkbox" id="tTimbre" onchange="pushParams()"></div>
+    <div class="tog"><span>0.5 ms Overlapped Sub-Hop (2 kHz DSP)</span><input type="checkbox" id="tSubhop" onchange="pushParams()"></div>
+  </div>
+
+  <div class="card">
+    <h2>Scale Quantizer &amp; Arpeggiator</h2>
+    <div class="tog"><span>Scale Quantizer Lock</span><input type="checkbox" id="tScale" onchange="pushParams()"></div>
+    <div class="row2">
+      <div><label style="font-size:.75rem;color:var(--muted)">Root Key</label>
+        <select id="pRoot" onchange="pushParams()">
+          <option value="0">C</option><option value="1">C#</option><option value="2">D</option><option value="3">D#</option>
+          <option value="4" selected>E</option><option value="5">F</option><option value="6">F#</option><option value="7">G</option>
+          <option value="8">G#</option><option value="9">A</option><option value="10">A#</option><option value="11">B</option>
+        </select></div>
+      <div><label style="font-size:.75rem;color:var(--muted)">Scale Type</label>
+        <select id="pScale" onchange="pushParams()">
+          <option value="0">Major</option><option value="1">Natural Minor</option><option value="2" selected>Minor Pentatonic</option>
+          <option value="3">Major Pentatonic</option><option value="4">Dorian</option><option value="5">Phrygian</option>
+        </select></div>
+    </div>
+    <hr style="border:none;border-top:1px solid var(--border);margin:10px 0">
+    <div class="tog"><span>Guitar-Driven MIDI Arpeggiator</span><input type="checkbox" id="tArp" onchange="pushParams()"></div>
+    <div class="ctrl"><label>Arp Tempo (BPM) <span id="vBpm">120</span></label><input type="range" id="pBpm" min="60" max="220" step="1" oninput="uiVal('vBpm',this.value)" onchange="pushParams()"></div>
+    <div class="row2">
+      <div><label style="font-size:.75rem;color:var(--muted)">Pattern</label>
+        <select id="pArpPat" onchange="pushParams()">
+          <option value="0">Up</option><option value="1">Down</option><option value="2">Up-Down</option><option value="3">Random</option>
+        </select></div>
+      <div><label style="font-size:.75rem;color:var(--muted)">Rate &amp; Octaves</label>
+        <div class="row2" style="margin:0">
+          <select id="pArpDiv" onchange="pushParams()"><option value="0">1/8</option><option value="1" selected>1/16</option></select>
+          <select id="pArpOct" onchange="pushParams()"><option value="1">1 Oct</option><option value="2">2 Oct</option></select>
+        </div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Gate, Hum Notch &amp; 8-Slot Presets</h2>
+    <div class="row2">
+      <div><label style="font-size:.75rem;color:var(--muted)">50/60 Hz Hum Notch</label>
+        <select id="pNotch" onchange="pushParams()">
+          <option value="0">Off</option><option value="50">50 Hz (EU/India)</option><option value="60">60 Hz (US)</option>
+        </select></div>
+      <div><label style="font-size:.75rem;color:var(--muted)">Auto-Calibrate (1s Quiet)</label>
+        <button id="btnCal" class="action" style="width:100%" onclick="sendCmd(8)">Calibrate Floor</button></div>
+    </div>
+    <div class="ctrl"><label>Gate Open RMS <span id="vGo">0.008</span></label><input type="range" id="pGo" min="0.002" max="0.060" step="0.001" oninput="uiVal('vGo',this.value)" onchange="pushParams()"></div>
+    <div class="ctrl"><label>Gate Close RMS <span id="vGc">0.0025</span></label><input type="range" id="pGc" min="0.001" max="0.030" step="0.0005" oninput="uiVal('vGc',this.value)" onchange="pushParams()"></div>
+    <div class="ctrl"><label>Onset Ratio <span id="vOn">1.6</span></label><input type="range" id="pOn" min="1.2" max="3.5" step="0.1" oninput="uiVal('vOn',this.value)" onchange="pushParams()"></div>
+    <div class="ctrl"><label>Clarity Threshold <span id="vCl">0.78</span></label><input type="range" id="pCl" min="0.65" max="0.95" step="0.01" oninput="uiVal('vCl',this.value)" onchange="pushParams()"></div>
+    <div style="font-size:.76rem;color:var(--muted);margin:8px 0 4px">8-Slot Preset Bank (Click to Load, Save Active Slot to NVS):</div>
+    <div class="slots" id="slotBtns"></div>
+    <button class="good" style="width:100%" onclick="slotOp(1, activeSlot)">Save Current Rig to Active Slot (NVS)</button>
   </div>
 
   <div class="card">
@@ -163,10 +181,12 @@
 
   <div class="card">
     <h2>Wi-Fi &amp; Wireless C6 OTA</h2>
-    <div class="ctrl"><label>Wi-Fi SSID</label><input type="text" id="wSsid" placeholder="SSID"></div>
-    <div class="ctrl"><label>Wi-Fi Password</label><input type="password" id="wPass" placeholder="Password"></div>
+    <div class="row2">
+      <input type="text" id="wSsid" placeholder="Wi-Fi SSID">
+      <input type="password" id="wPass" placeholder="Password">
+    </div>
     <div class="btn-row"><button class="action" onclick="saveWifi()">Save Wi-Fi &amp; Reboot C6</button></div>
-    <hr style="border:none;border-top:1px solid var(--border);margin:12px 0">
+    <hr style="border:none;border-top:1px solid var(--border);margin:10px 0">
     <div class="ctrl"><label>ESP32-C6 OTA Firmware (.bin)</label><input type="file" id="otaFile" accept=".bin"></div>
     <div class="btn-row" style="margin-bottom:0"><button onclick="uploadOta()">Upload C6 OTA</button><span id="otaMsg" style="font-size:.8rem;color:var(--muted);align-self:center"></span></div>
   </div>
@@ -174,9 +194,22 @@
 
 <script>
 const NAMES=["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"];
-let synced=false;
+let synced=false, activeSlot=0;
 function uiVal(id,v){document.getElementById(id).textContent=v;}
 function noteName(n){return n<0?"---":NAMES[n%12]+(Math.floor(n/12)-1);}
+
+function renderSlots(){
+  const el=document.getElementById('slotBtns');
+  el.innerHTML='';
+  for(let i=0;i<8;i++){
+    const b=document.createElement('button');
+    b.textContent='Slot '+(i+1);
+    b.className=(i===activeSlot)?'active':'';
+    b.onclick=()=>slotOp(0,i);
+    el.appendChild(b);
+  }
+}
+
 async function poll(){
   try{
     const r=await fetch('/api/status');
@@ -186,29 +219,54 @@ async function poll(){
     setB('bNux','NUX: '+(d.nux_streaming?'48kHz RUN':'WAIT'),d.nux_streaming);
     setB('bMidi','MIDI: '+(d.midi_mounted?'MOUNTED':'WAIT'),d.midi_mounted);
     setB('bWifi',d.wifi_mode+': '+d.ip,d.wifi_mode==='STA');
-    document.getElementById('note').textContent=noteName(d.active_note);
-    document.getElementById('hz').textContent=`${d.detected_hz.toFixed(1)} Hz  |  ${d.cents_offset>=0?'+':''}${d.cents_offset.toFixed(0)} cents  |  Clarity ${d.clarity.toFixed(2)}`;
-    document.getElementById('rmsTxt').textContent=d.rms.toFixed(4)+` (rawL:${d.raw_l_peak} rawR:${d.raw_r_peak})`;
+
+    if(d.params.mode===2 && d.poly_notes && d.poly_notes.length>0){
+      document.getElementById('note').textContent=d.poly_notes.map(noteName).join(' ');
+      document.getElementById('hz').textContent=`Polyphonic Chord (${d.poly_notes.length} voices)`;
+    }else{
+      document.getElementById('note').textContent=noteName(d.active_note);
+      document.getElementById('hz').textContent=`${d.detected_hz.toFixed(1)} Hz  |  ${d.cents_offset>=0?'+':''}${d.cents_offset.toFixed(0)} cents  |  Clarity ${d.clarity.toFixed(2)}`;
+    }
+    document.getElementById('rmsTxt').textContent=d.rms.toFixed(4);
     document.getElementById('rmsBar').style.width=Math.min(100,Math.sqrt(d.rms)*140)+'%';
+    document.getElementById('brTxt').textContent=d.timbre_brightness;
+    document.getElementById('brBar').style.width=(d.timbre_brightness/1.27)+'%';
     document.getElementById('dspUs').textContent=`${d.dsp_us_last} (${d.dsp_us_max})`;
     document.getElementById('pkts').textContent=`${d.usb_isoc_pkts} / ${d.usb_isoc_errors}`;
     document.getElementById('midiTx').textContent=`${d.midi_tx_count} / S${d.active_scale}`;
+
     document.getElementById('btnExpr').className=d.params.mode===0?'active':'';
     document.getElementById('btnChrm').className=d.params.mode===1?'active':'';
+    document.getElementById('btnPoly').className=d.params.mode===2?'active':'';
     document.getElementById('btnHold').className=d.sustain_hold?'active':'';
+    document.getElementById('btnCal').textContent=d.calib_busy?'Calibrating...':'Calibrate Floor';
+    activeSlot=d.params.active_slot||0;
+    renderSlots();
+
     if(!synced && d.sdio_ok){
       synced=true;
-      document.getElementById('pChan').value=d.params.input_chan;
-      document.getElementById('pBend').value=d.params.pitch_bend_range;
-      document.getElementById('pCc').value=d.params.expr_cc_num;
-      document.getElementById('pMidiCh').value=d.params.midi_channel;
-      document.getElementById('pTrans').value=d.params.transpose_semis;
-      document.getElementById('pHarm').value=d.params.harmony_semi;
-      document.getElementById('pVel').value=d.params.vel_curve;
-      document.getElementById('pGo').value=d.params.gate_open_rms.toFixed(3); uiVal('vGo',d.params.gate_open_rms.toFixed(3));
-      document.getElementById('pGc').value=d.params.gate_close_rms.toFixed(3); uiVal('vGc',d.params.gate_close_rms.toFixed(3));
-      document.getElementById('pOn').value=d.params.onset_ratio.toFixed(1); uiVal('vOn',d.params.onset_ratio.toFixed(1));
-      document.getElementById('pCl').value=d.params.clarity_thresh.toFixed(2); uiVal('vCl',d.params.clarity_thresh.toFixed(2));
+      const p=d.params;
+      document.getElementById('pChan').value=p.input_chan;
+      document.getElementById('pBend').value=p.pitch_bend_range;
+      document.getElementById('pMidiCh').value=p.midi_channel;
+      document.getElementById('pTrans').value=p.transpose_semis;
+      document.getElementById('pHarm').value=p.harmony_semi;
+      document.getElementById('pVel').value=p.vel_curve;
+      document.getElementById('tTimbre').checked=!!p.timbre_cc_en;
+      document.getElementById('tSubhop').checked=!!p.subhop_en;
+      document.getElementById('tScale').checked=!!p.scale_en;
+      document.getElementById('pRoot').value=p.scale_root;
+      document.getElementById('pScale').value=p.scale_type;
+      document.getElementById('tArp').checked=!!p.arp_en;
+      document.getElementById('pBpm').value=p.arp_bpm; uiVal('vBpm',p.arp_bpm);
+      document.getElementById('pArpPat').value=p.arp_pattern;
+      document.getElementById('pArpDiv').value=p.arp_div;
+      document.getElementById('pArpOct').value=p.arp_octaves;
+      document.getElementById('pNotch').value=p.hum_notch_hz;
+      document.getElementById('pGo').value=p.gate_open_rms.toFixed(3); uiVal('vGo',p.gate_open_rms.toFixed(3));
+      document.getElementById('pGc').value=p.gate_close_rms.toFixed(4); uiVal('vGc',p.gate_close_rms.toFixed(4));
+      document.getElementById('pOn').value=p.onset_ratio.toFixed(1); uiVal('vOn',p.onset_ratio.toFixed(1));
+      document.getElementById('pCl').value=p.clarity_thresh.toFixed(2); uiVal('vCl',p.clarity_thresh.toFixed(2));
     }
     if(d.logs) document.getElementById('logs').textContent=d.logs;
   }catch(e){}
@@ -217,16 +275,35 @@ async function sendCmd(cmd){
   await fetch('/api/cmd?id='+cmd,{method:'POST'});
   synced=false;
 }
+async function slotOp(op,slot){
+  activeSlot=slot;
+  await fetch(`/api/slot?op=${op}&slot=${slot}`,{method:'POST'});
+  synced=false;
+}
 async function pushParams(){
+  let m=1;
+  if(document.getElementById('btnExpr').className==='active') m=0;
+  else if(document.getElementById('btnPoly').className==='active') m=2;
   const body={
-    mode: document.getElementById('btnChrm').className==='active'?1:0,
+    mode: m,
     input_chan: +document.getElementById('pChan').value,
     midi_channel: +document.getElementById('pMidiCh').value,
     pitch_bend_range: +document.getElementById('pBend').value,
-    expr_cc_num: +document.getElementById('pCc').value,
+    expr_cc_num: 0,
     transpose_semis: +document.getElementById('pTrans').value,
     harmony_semi: +document.getElementById('pHarm').value,
     vel_curve: +document.getElementById('pVel').value,
+    timbre_cc_en: document.getElementById('tTimbre').checked?1:0,
+    subhop_en: document.getElementById('tSubhop').checked?1:0,
+    scale_en: document.getElementById('tScale').checked?1:0,
+    scale_root: +document.getElementById('pRoot').value,
+    scale_type: +document.getElementById('pScale').value,
+    arp_en: document.getElementById('tArp').checked?1:0,
+    arp_bpm: +document.getElementById('pBpm').value,
+    arp_pattern: +document.getElementById('pArpPat').value,
+    arp_div: +document.getElementById('pArpDiv').value,
+    arp_octaves: +document.getElementById('pArpOct').value,
+    hum_notch_hz: +document.getElementById('pNotch').value,
     gate_open_rms: +document.getElementById('pGo').value,
     gate_close_rms: +document.getElementById('pGc').value,
     onset_ratio: +document.getElementById('pOn').value,
@@ -248,6 +325,7 @@ async function uploadOta(){
   const r=await fetch('/api/ota/c6',{method:'POST',body:f});
   m.textContent=r.ok?'OTA OK! Rebooting...':'OTA failed ('+r.status+')';
 }
+renderSlots();
 setInterval(poll,150);
 poll();
 </script>
