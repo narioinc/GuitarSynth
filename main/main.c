@@ -30,17 +30,17 @@ void gs_params_load_preset(gs_play_mode_t mode)
     if (mode == GS_MODE_EXPRESSIVE) {
         g_params.pitch_bend_range = 2;    // ±2 semitones (matches Surge XT default!)
         g_params.expr_cc_num      = 0;    // Clean pitch-bend/vibrato without unwanted filter wobble
-        g_params.gate_open_rms    = 0.014f;
-        g_params.gate_close_rms   = 0.005f;
-        g_params.onset_ratio      = 1.8f;
+        g_params.gate_open_rms    = 0.008f; // ~35x above 0.00023 idle floor; catches soft high strings!
+        g_params.gate_close_rms   = 0.0025f;
+        g_params.onset_ratio      = 1.7f;
         g_params.clarity_thresh   = 0.80f;
     } else {
         // GS_MODE_CHROMATIC (tight quantized synths / fast scales / arpeggios)
         g_params.pitch_bend_range = 2;
         g_params.expr_cc_num      = 0;
-        g_params.gate_open_rms    = 0.014f;
-        g_params.gate_close_rms   = 0.005f;
-        g_params.onset_ratio      = 1.7f;
+        g_params.gate_open_rms    = 0.008f;
+        g_params.gate_close_rms   = 0.0025f;
+        g_params.onset_ratio      = 1.6f;
         g_params.clarity_thresh   = 0.78f;
     }
 }

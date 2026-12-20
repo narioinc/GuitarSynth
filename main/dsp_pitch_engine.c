@@ -236,6 +236,8 @@ typedef struct {
     float    med_hist[3];          // Median-of-3 pitch outlier suppressor
     int      med_idx;
     int      med_fill;
+    float    env_gate;             // Fast-attack (0ms), slow-release (25ms) envelope — immune to 82Hz zero-crossings!
+    float    env_fast;             // 4ms RMS envelope for onset detection
     float    slow_rms;
     float    slow_hfc;             // High-Frequency Content (>2 kHz) slow baseline for pick detection
     float    prev_hp_sample;
@@ -284,16 +286,26 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
     const float pb_range        = (float)g_params.pitch_bend_range;
     const uint8_t expr_cc       = g_params.expr_cc_num;
 
-    // Track slow RMS & High-Frequency Content (~12 ms) for pick-attack detection
+    // Track wave-cycle-safe envelopes:
+    // - env_gate: 0 ms instant attack, ~25 ms smooth release (NEVER dips at 82 Hz zero-crossings!)
+    // - env_fast: ~4 ms smoothed RMS (eliminates 1 ms wave-peak false onsets)
+    // - slow_rms: ~18 ms baseline for real pick-attack onset detection
+    if (hop_rms > s_sm.env_gate) {
+        s_sm.env_gate = hop_rms;
+    } else {
+        s_sm.env_gate = 0.96f * s_sm.env_gate + 0.04f * hop_rms;
+    }
+    s_sm.env_fast = 0.75f * s_sm.env_fast + 0.25f * hop_rms;
+
     float prev_slow_rms = s_sm.slow_rms;
     float prev_slow_hfc = s_sm.slow_hfc;
-    s_sm.slow_rms = 0.90f * s_sm.slow_rms + 0.10f * hop_rms;
-    s_sm.slow_hfc = 0.88f * s_sm.slow_hfc + 0.12f * hop_hfc;
+    s_sm.slow_rms = 0.94f * s_sm.slow_rms + 0.06f * s_sm.env_fast;
+    s_sm.slow_hfc = 0.90f * s_sm.slow_hfc + 0.10f * hop_hfc;
     if (s_sm.onset_cooldown_hops > 0) s_sm.onset_cooldown_hops--;
     if (s_sm.attack_window_hops > 0)  s_sm.attack_window_hops--;
 
-    // 1. Noise Gate / Note Off Check
-    if (hop_rms < gate_close) {
+    // 1. Noise Gate / Note Off Check (uses wave-cycle-safe env_gate!)
+    if (s_sm.env_gate < gate_close) {
         if (s_sm.note_active) {
             gs_midi_note_off(ch, (uint8_t)s_sm.base_midi_note);
             if (mode == GS_MODE_EXPRESSIVE && s_sm.last_pb_sent != 0) {
@@ -311,16 +323,16 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
         return;
     }
 
-    // 2. Clean Pick Attack / Onset Detection (< 1 ms):
-    //    Strict enough that decaying sustain / fret buzz NEVER false-retriggers!
-    bool rms_spike = (hop_rms > prev_slow_rms * onset_ratio) && (hop_rms > prev_slow_rms + 0.014f);
-    bool hfc_spike = (hop_hfc > prev_slow_hfc * 3.2f) && (hop_hfc > 0.012f) && (hop_rms > prev_slow_rms * 1.15f);
-    bool is_onset  = (s_sm.onset_cooldown_hops == 0) && (hop_rms > gate_open) && (rms_spike || hfc_spike);
+    // 2. Clean Pick Attack / Onset Detection (< 2 ms):
+    //    Uses 4 ms env_fast vs 18 ms slow_rms + HFC pick spike -> NEVER fires on sine wave cycles!
+    bool rms_spike = (s_sm.env_fast > prev_slow_rms * onset_ratio) && (s_sm.env_fast > prev_slow_rms + 0.010f);
+    bool hfc_spike = (hop_hfc > prev_slow_hfc * 3.0f) && (hop_hfc > 0.008f) && (s_sm.env_fast > prev_slow_rms * 1.12f);
+    bool is_onset  = (s_sm.onset_cooldown_hops == 0) && (s_sm.env_gate > gate_open) && (rms_spike || hfc_spike);
 
     if (is_onset) {
         s_sm.onset_peak = hop_peak;
         s_sm.transient_blank_hops = 2;   // Skip 2 ms of broadband pick click
-        s_sm.onset_cooldown_hops  = 28;  // 28 ms debounce (prevents sustain stutter; supports 35 notes/sec!)
+        s_sm.onset_cooldown_hops  = 35;  // 35 ms debounce (supports up to 28 notes/sec cleanly!)
         s_sm.attack_window_hops   = 25;  // 25 ms fast-lock window for crisp chromatic/arpeggio runs
         s_sm.med_fill = 0;
         if (s_sm.note_active) {
@@ -360,9 +372,9 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
     g_telem.clarity      = pr->clarity;
     g_telem.cents_offset = (midi_f - (float)nearest) * 100.0f;
 
-    // 3. Note On Trigger
+    // 3. Note On Trigger (uses wave-cycle-safe env_gate!)
     if (!s_sm.note_active) {
-        if (hop_rms < gate_open) return;
+        if (s_sm.env_gate < gate_open) return;
 
         // Require 2 consecutive matching hops (1 ms) to prevent any transient misfire
         if (nearest == s_sm.candidate_note && ++s_sm.stable_count >= 1) {
@@ -544,10 +556,11 @@ static void dsp_core1_task(void *arg)
             memcpy(s_decim_hist + (DECIM_HIST_LEN - GS_HOP_SAMPLES_12K),
                    decim_new, GS_HOP_SAMPLES_12K * sizeof(float));
 
-            // Stage 2: Only run Unified PIE-SIMD NSDF when signal is above close gate
+            // Stage 2: Only run Unified PIE-SIMD NSDF when signal is above close gate (using env_gate!)
             pitch_result_t pr = {0};
             uint8_t scale = 0;
-            if (hop_rms >= g_params.gate_close_rms) {
+            float gate_level = (hop_rms > s_sm.env_gate) ? hop_rms : s_sm.env_gate;
+            if (gate_level >= g_params.gate_close_rms) {
                 float ct = (s_sm.attack_window_hops > 0) ? (g_params.clarity_thresh - 0.08f) : g_params.clarity_thresh;
                 pr = estimate_pitch_unified(ct, &scale);
                 g_telem.active_scale = scale;
