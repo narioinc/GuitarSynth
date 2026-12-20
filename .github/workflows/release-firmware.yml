@@ -38,7 +38,7 @@ jobs:
           . /opt/esp/idf/export.sh
           idf.py -DPROJECT_VER="${{ steps.ver.outputs.version }}" set-target esp32p4
           idf.py -DPROJECT_VER="${{ steps.ver.outputs.version }}" build
-          idf.py merge-bin -o build/guitarsynth-esp32p4-${{ steps.ver.outputs.version }}-merged.bin
+          idf.py merge-bin -o guitarsynth-esp32p4-${{ steps.ver.outputs.version }}-merged.bin
 
       - name: Build ESP32-C6 Firmware
         working-directory: c6_firmware
@@ -46,7 +46,7 @@ jobs:
           . /opt/esp/idf/export.sh
           idf.py -DPROJECT_VER="${{ steps.ver.outputs.version }}" set-target esp32c6
           idf.py -DPROJECT_VER="${{ steps.ver.outputs.version }}" build
-          idf.py merge-bin -o build/guitarsynth-esp32c6-${{ steps.ver.outputs.version }}-merged.bin
+          idf.py merge-bin -o guitarsynth-esp32c6-${{ steps.ver.outputs.version }}-merged.bin
 
       - name: Package Release Artifacts
         run: |
