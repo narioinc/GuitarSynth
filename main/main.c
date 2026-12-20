@@ -4,6 +4,7 @@
 #include "freertos/task.h"
 #include "esp_log.h"
 #include "driver/uart.h"
+#include "driver/gpio.h"
 #include "nvs_flash.h"
 #include "nvs.h"
 
@@ -12,6 +13,7 @@
 #include "usb_midi_dev.h"
 #include "uac2_nux_host.h"
 #include "dsp_pitch_engine.h"
+#include "midi_fx.h"
 #include "link_sdio_host.h"
 
 static const char *TAG = "guitar_synth";
@@ -42,9 +44,19 @@ void gs_params_load_preset(gs_play_mode_t mode)
     g_params.arp_pattern      = 0;        // Up
     g_params.arp_octaves      = 1;
     g_params.arp_div          = 1;        // 1/16 note
+    g_params.arp_swing        = 50;       // Straight
+    g_params.arp_gate_pct     = 75;       // 75% gate
+    g_params.arp_ratchet_en   = false;
+    g_params.arp_ext_clk_en   = false;
     g_params.hum_notch_hz     = 0;
     g_params.subhop_en        = false;
     g_params.chord_mode       = 0;
+    g_params.chord_voicing    = 0;
+    g_params.split_en         = false;
+    g_params.split_note       = 50;       // D3
+    g_params.split_high_ch    = 1;        // MIDI Ch 2
+    g_params.looper_bars      = 2;
+    g_params.hw_pedal_en      = false;
 
     if (mode == GS_MODE_EXPRESSIVE) {
         g_params.pitch_bend_range = 2;    // ±2 semitones (matches Surge XT default!)
@@ -87,10 +99,20 @@ bool gs_params_save_slot(uint8_t slot)
         .arp_pattern      = g_params.arp_pattern,
         .arp_octaves      = g_params.arp_octaves,
         .arp_div          = g_params.arp_div,
+        .arp_swing        = g_params.arp_swing,
+        .arp_gate_pct     = g_params.arp_gate_pct,
+        .arp_ratchet_en   = g_params.arp_ratchet_en ? 1 : 0,
+        .arp_ext_clk_en   = g_params.arp_ext_clk_en ? 1 : 0,
         .hum_notch_hz     = g_params.hum_notch_hz,
         .subhop_en        = g_params.subhop_en ? 1 : 0,
         .active_slot      = slot,
         .chord_mode       = g_params.chord_mode,
+        .chord_voicing    = g_params.chord_voicing,
+        .split_en         = g_params.split_en ? 1 : 0,
+        .split_note       = g_params.split_note,
+        .split_high_ch    = g_params.split_high_ch,
+        .looper_bars      = g_params.looper_bars,
+        .hw_pedal_en      = g_params.hw_pedal_en ? 1 : 0,
         .gate_open_rms    = g_params.gate_open_rms,
         .gate_close_rms   = g_params.gate_close_rms,
         .onset_ratio      = g_params.onset_ratio,
@@ -134,13 +156,23 @@ bool gs_params_load_slot(uint8_t slot)
     g_params.scale_type       = (wp.scale_type < 6) ? wp.scale_type : 0;
     g_params.arp_en           = (wp.arp_en != 0);
     g_params.arp_bpm          = (wp.arp_bpm >= 40 && wp.arp_bpm <= 240) ? wp.arp_bpm : 120;
-    g_params.arp_pattern      = (wp.arp_pattern <= 3) ? wp.arp_pattern : 0;
+    g_params.arp_pattern      = (wp.arp_pattern <= 11) ? wp.arp_pattern : 0;
     g_params.arp_octaves      = (wp.arp_octaves >= 2) ? 2 : 1;
     g_params.arp_div          = (wp.arp_div != 0) ? 1 : 0;
+    g_params.arp_swing        = (wp.arp_swing >= 50 && wp.arp_swing <= 75) ? wp.arp_swing : 50;
+    g_params.arp_gate_pct     = (wp.arp_gate_pct >= 20 && wp.arp_gate_pct <= 100) ? wp.arp_gate_pct : 75;
+    g_params.arp_ratchet_en   = (wp.arp_ratchet_en != 0);
+    g_params.arp_ext_clk_en   = (wp.arp_ext_clk_en != 0);
     g_params.hum_notch_hz     = (wp.hum_notch_hz == 50 || wp.hum_notch_hz == 60) ? wp.hum_notch_hz : 0;
     g_params.subhop_en        = (wp.subhop_en != 0);
     g_params.active_slot      = slot;
     g_params.chord_mode       = (wp.chord_mode <= 9) ? wp.chord_mode : 0;
+    g_params.chord_voicing    = (wp.chord_voicing <= 4) ? wp.chord_voicing : 0;
+    g_params.split_en         = (wp.split_en != 0);
+    g_params.split_note       = (wp.split_note >= 40 && wp.split_note <= 72) ? wp.split_note : 50;
+    g_params.split_high_ch    = wp.split_high_ch & 0x0F;
+    g_params.looper_bars      = (wp.looper_bars == 1 || wp.looper_bars == 2 || wp.looper_bars == 4 || wp.looper_bars == 8) ? wp.looper_bars : 2;
+    g_params.hw_pedal_en      = (wp.hw_pedal_en != 0);
     g_params.gate_open_rms    = wp.gate_open_rms;
     g_params.gate_close_rms   = wp.gate_close_rms;
     g_params.onset_ratio      = wp.onset_ratio;
@@ -196,7 +228,55 @@ static void telemetry_cli_task(void *arg)
 
     ESP_LOGI(TAG, "CLI ready: [e]=Expressive  [c]=Chromatic  [p]=PlayTestNotes  [l/r/m]=InCh  [t]=Telemetry  [z]=ResetMax");
 
+    // Configure GPIO 35 (BOOT / External Footswitch, active-low with pull-up)
+    gpio_config_t ped_io = {
+        .pin_bit_mask = (1ULL << 35),
+        .mode         = GPIO_MODE_INPUT,
+        .pull_up_en   = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type    = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&ped_io);
+    int ped_held_ticks = 0;
+    int ped_dbl_timer  = 0;
+    bool ped_long_done = false;
+
     for (;;) {
+        // Optional Hardware Footswitch polling (50 ms tick on Core 0 prio 1)
+        if (g_params.hw_pedal_en) {
+            bool pressed = (gpio_get_level(35) == 0);
+            if (pressed) {
+                ped_held_ticks++;
+                if (ped_held_ticks >= 16 && !ped_long_done) { // 800 ms long press -> Panic
+                    ped_long_done = true;
+                    gs_fx_all_notes_off(g_params.midi_channel);
+                    g_params.sustain_hold = false;
+                    gs_sdio_send_log("[PEDAL] Long press -> Panic (All Notes Off)");
+                }
+            } else {
+                if (ped_held_ticks >= 1 && !ped_long_done) {
+                    if (ped_dbl_timer > 0) {
+                        // Double tap -> Next Preset Slot
+                        uint8_t next = (g_params.active_slot + 1) & 0x07;
+                        gs_params_load_slot(next);
+                        ped_dbl_timer = 0;
+                        gs_sdio_send_log("[PEDAL] Double press -> Next Preset Slot");
+                    } else {
+                        ped_dbl_timer = 7; // 350 ms window for double-tap
+                    }
+                }
+                ped_held_ticks = 0;
+                ped_long_done = false;
+            }
+            if (ped_dbl_timer > 0) {
+                if (--ped_dbl_timer == 0) {
+                    // Single press confirmed -> Toggle Sustain Hold
+                    gs_toggle_sustain_hold();
+                    gs_sdio_send_log(g_params.sustain_hold ? "[PEDAL] Sustain Hold ON" : "[PEDAL] Sustain Hold OFF");
+                }
+            }
+        }
+
         if (!played_startup_test && g_telem.midi_mounted) {
             played_startup_test = true;
             vTaskDelay(pdMS_TO_TICKS(400));

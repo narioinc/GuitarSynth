@@ -7,6 +7,8 @@ sidebar_label: Expressive Mode
 
 **Expressive Mode** translates every nuance of guitar left-hand technique—string bends, finger vibrato, microtonal slides, and whammy bar dives—into continuous **14-bit MIDI Pitch Bend** messages alongside MIDI notes.
 
+![Tracking Engine & Voices Controls](/img/screenshots/card-tracking.png)
+
 ---
 
 ## How It Works

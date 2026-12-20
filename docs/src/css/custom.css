@@ -28,3 +28,14 @@
   --ifm-color-primary-lightest: #4fddbf;
   --docusaurus-highlighted-code-line-bg: rgba(0, 0, 0, 0.3);
 }
+
+/* Crisp framing for documentation UI screenshots */
+article img[src*="/img/screenshots/"] {
+  display: block;
+  margin: 1.25rem auto;
+  border-radius: 12px;
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  max-height: 620px;
+  width: auto;
+}

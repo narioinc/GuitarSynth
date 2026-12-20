@@ -7,6 +7,8 @@ sidebar_label: Wi-Fi & Wireless OTA
 
 The ESP32-C6 manages all networking independently so you can control GuitarSynth from your laptop, tablet, or phone mounted on a music stand.
 
+![Wi-Fi Configuration, Live Logs & Wireless Firmware Update](/img/screenshots/card-system-ota.png)
+
 ---
 
 ## Automatic Wi-Fi STA + Captive Portal Fallback

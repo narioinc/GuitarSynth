@@ -7,6 +7,8 @@ sidebar_label: Sub-Hop & Bass Guard
 
 Two specialized DSP safeguards give GuitarSynth both ultra-fast response on fast passages and rock-solid stability on the Low E string.
 
+![0.5 ms Overlapped Sub-Hop Toggle](/img/screenshots/card-tracking.png)
+
 ---
 
 ## 0.5 ms Overlapped Sub-Hop (2 kHz DSP)

@@ -7,6 +7,8 @@ sidebar_label: Web App Overview
 
 The onboard **ESP32-C6** serves a fast, zero-dependency, dark-themed Web App over Wi-Fi at **`http://guitarsynth.local`** (or its direct IP address). Because the Web UI runs on a completely separate chip linked via 4-bit SDIO, tweaking sliders or watching live meters adds **zero CPU load or jitter** to the ESP32-P4's Core 1 audio DSP!
 
+![GuitarSynth Full Web Dashboard](/img/screenshots/dashboard-full.png)
+
 ---
 
 ## Top Status Bar

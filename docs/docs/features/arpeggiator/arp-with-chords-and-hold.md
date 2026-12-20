@@ -7,6 +7,8 @@ sidebar_label: Chords + Arp + Hold
 
 One of GuitarSynth's signature performance modes is chaining the **One-Note Chord Generator**, the **Guitar-Driven Arpeggiator**, and **Sustain Hold** together.
 
+![Arpeggiator & Sustain Hold Workflow](/img/screenshots/card-arp-looper.png)
+
 ---
 
 ## Signal Flow

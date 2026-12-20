@@ -1,5 +1,6 @@
 #include "usb_midi_dev.h"
 #include "gs_config.h"
+#include "midi_fx.h"
 
 #include "esp_log.h"
 #include "tinyusb.h"
@@ -65,10 +66,21 @@ static void midi_io_task(void *arg)
             }
         }
 
-        // 2. Drain RX packets (supports MIDI Program Change preset switching!)
+        // 2. Drain RX packets (MIDI Program Change preset switching + External MIDI Clock!)
         while (mounted && tud_midi_available()) {
             if (tud_midi_packet_read(rx_pkt)) {
-                uint8_t status = rx_pkt[1] & 0xF0;
+                uint8_t b1 = rx_pkt[1];
+                if (b1 == 0xF8) {
+                    gs_fx_ext_clock_tick();
+                    continue;
+                } else if (b1 == 0xFA) {
+                    gs_fx_ext_clock_start();
+                    continue;
+                } else if (b1 == 0xFC) {
+                    gs_fx_ext_clock_stop();
+                    continue;
+                }
+                uint8_t status = b1 & 0xF0;
                 if (status == 0xC0) {
                     // Program Change: 0..7 loads NVS preset slot (falls back to Expressive/Chromatic/Poly)
                     uint8_t prog = rx_pkt[2];

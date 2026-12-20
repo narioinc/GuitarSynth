@@ -10,6 +10,8 @@ sidebar_label: Introduction
 
 It receives 48 kHz dry guitar audio directly over **USB 2.0 High-Speed (480 Mbps)** from a USB audio interface (such as the **NUX Mighty Plug Pro**), runs a **128-bit PIE-SIMD** pitch & polyphonic DSP engine on an isolated 400 MHz RISC-V core, and outputs class-compliant **USB MIDI** to software synthesizers (like **Surge XT**, **Vital**, **Dexed**) or hardware synths—while an onboard **ESP32-C6** hosts a real-time Wi-Fi control panel at `http://guitarsynth.local`.
 
+![GuitarSynth Live Web Control Panel](/img/screenshots/dashboard-full.png)
+
 ---
 
 ## Latency & Performance Architecture

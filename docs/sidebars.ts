@@ -71,6 +71,7 @@ const sidebars: SidebarsConfig = {
       items: [
         'features/scale-and-harmony/scale-quantizer',
         'features/scale-and-harmony/harmony-and-transpose',
+        'features/scale-and-harmony/fretboard-split',
       ],
     },
     {
@@ -94,6 +95,7 @@ const sidebars: SidebarsConfig = {
       label: 'Feature: Presets & MIDI Control',
       items: [
         'features/presets/preset-bank',
+        'features/presets/looper-and-footswitch',
       ],
     },
     'roadmap',

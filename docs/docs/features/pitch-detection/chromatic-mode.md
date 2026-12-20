@@ -7,6 +7,8 @@ sidebar_label: Chromatic Mode
 
 **Chromatic Mode** quantizes every detected guitar pitch to exact equal-temperament MIDI semitones with **zero pitch-bend warble**. It is the fastest, cleanest mode for rapid single-note scales, basslines, synth hooks, and cross-string guitar arpeggios.
 
+![Chromatic Tracking Mode Controls](/img/screenshots/card-tracking.png)
+
 ---
 
 ## Lag-Matched Unified Hybrid YIN + MPM Engine

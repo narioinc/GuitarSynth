@@ -7,6 +7,8 @@ sidebar_label: Timbre & Aftertouch
 
 Guitarists naturally shape tone by *where* and *how* they pick—plucking near the bridge sounds sharp and bright, while plucking over the fretboard sounds warm and mellow. **Timbre Expression** captures that exact physical nuance and turns it into live synthesizer modulation!
 
+![Live Pick Brightness (Timbre CC#74) Meter](/img/screenshots/card-telemetry.png)
+
 ---
 
 ## How It Works

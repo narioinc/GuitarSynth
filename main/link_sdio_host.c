@@ -1,6 +1,7 @@
 #include "link_sdio_host.h"
 #include "gs_config.h"
 #include "gs_link_proto.h"
+#include "midi_fx.h"
 
 #include <string.h>
 #include <stdatomic.h>
@@ -135,12 +136,22 @@ static void handle_rx_frame(const uint8_t *buf, size_t len)
         g_params.scale_type       = (wp.scale_type < 6) ? wp.scale_type : 0;
         g_params.arp_en           = (wp.arp_en != 0);
         g_params.arp_bpm          = (wp.arp_bpm >= 40 && wp.arp_bpm <= 240) ? wp.arp_bpm : 120;
-        g_params.arp_pattern      = (wp.arp_pattern <= 3) ? wp.arp_pattern : 0;
+        g_params.arp_pattern      = (wp.arp_pattern <= 11) ? wp.arp_pattern : 0;
         g_params.arp_octaves      = (wp.arp_octaves >= 2) ? 2 : 1;
         g_params.arp_div          = (wp.arp_div != 0) ? 1 : 0;
+        g_params.arp_swing        = (wp.arp_swing >= 50 && wp.arp_swing <= 75) ? wp.arp_swing : 50;
+        g_params.arp_gate_pct     = (wp.arp_gate_pct >= 20 && wp.arp_gate_pct <= 100) ? wp.arp_gate_pct : 75;
+        g_params.arp_ratchet_en   = (wp.arp_ratchet_en != 0);
+        g_params.arp_ext_clk_en   = (wp.arp_ext_clk_en != 0);
         g_params.hum_notch_hz     = (wp.hum_notch_hz == 50 || wp.hum_notch_hz == 60) ? wp.hum_notch_hz : 0;
         g_params.subhop_en        = (wp.subhop_en != 0);
         g_params.chord_mode       = (wp.chord_mode <= 9) ? wp.chord_mode : 0;
+        g_params.chord_voicing    = (wp.chord_voicing <= 4) ? wp.chord_voicing : 0;
+        g_params.split_en         = (wp.split_en != 0);
+        g_params.split_note       = (wp.split_note >= 40 && wp.split_note <= 72) ? wp.split_note : 50;
+        g_params.split_high_ch    = wp.split_high_ch & 0x0F;
+        g_params.looper_bars      = (wp.looper_bars == 1 || wp.looper_bars == 2 || wp.looper_bars == 4 || wp.looper_bars == 8) ? wp.looper_bars : 2;
+        g_params.hw_pedal_en      = (wp.hw_pedal_en != 0);
         g_params.gate_open_rms    = wp.gate_open_rms;
         g_params.gate_close_rms   = wp.gate_close_rms;
         g_params.onset_ratio      = wp.onset_ratio;
@@ -191,8 +202,25 @@ static void handle_rx_frame(const uint8_t *buf, size_t len)
                 gs_sdio_send_log(g_params.sustain_hold ? "[P4] Sustain Hold (CC#64) -> ON" : "[P4] Sustain Hold (CC#64) -> OFF");
                 break;
             case GS_CMD_CALIB_NOISE:
-                gs_sdio_send_log("[P4] Calibrating quiet floor & 50/60Hz hum (1s)...");
+                gs_sdio_send_log("[SYS] Calibrating quiet floor (1s)...");
                 gs_request_noise_calib();
+                break;
+            case GS_CMD_PANIC:
+                gs_fx_all_notes_off(g_params.midi_channel);
+                g_params.sustain_hold = false;
+                gs_sdio_send_log("[SYS] Panic — All Notes Off");
+                break;
+            case GS_CMD_LOOPER_REC:
+                gs_looper_cmd_rec_play();
+                gs_sdio_send_log("[SYS] Looper Rec/Play toggled");
+                break;
+            case GS_CMD_LOOPER_DUB:
+                gs_looper_cmd_overdub();
+                gs_sdio_send_log("[SYS] Looper Overdub toggled");
+                break;
+            case GS_CMD_LOOPER_CLEAR:
+                gs_looper_cmd_clear();
+                gs_sdio_send_log("[SYS] Looper cleared");
                 break;
             default:
                 break;
@@ -267,6 +295,9 @@ static void sdio_host_task(void *arg)
                 .raw_r_peak      = g_telem.raw_r_peak,
                 .poly_count      = g_telem.poly_count,
                 .timbre_brightness = g_telem.timbre_brightness,
+                .looper_state    = g_telem.looper_state,
+                .ext_clk_bpm     = g_telem.ext_clk_bpm,
+                .looper_events   = g_telem.looper_events,
                 .params = {
                     .mode             = (uint8_t)g_params.mode,
                     .input_chan       = (uint8_t)g_params.input_chan,
@@ -285,10 +316,20 @@ static void sdio_host_task(void *arg)
                     .arp_pattern      = g_params.arp_pattern,
                     .arp_octaves      = g_params.arp_octaves,
                     .arp_div          = g_params.arp_div,
+                    .arp_swing        = g_params.arp_swing,
+                    .arp_gate_pct     = g_params.arp_gate_pct,
+                    .arp_ratchet_en   = g_params.arp_ratchet_en ? 1 : 0,
+                    .arp_ext_clk_en   = g_params.arp_ext_clk_en ? 1 : 0,
                     .hum_notch_hz     = g_params.hum_notch_hz,
                     .subhop_en        = g_params.subhop_en ? 1 : 0,
                     .active_slot      = g_params.active_slot,
                     .chord_mode       = g_params.chord_mode,
+                    .chord_voicing    = g_params.chord_voicing,
+                    .split_en         = g_params.split_en ? 1 : 0,
+                    .split_note       = g_params.split_note,
+                    .split_high_ch    = g_params.split_high_ch,
+                    .looper_bars      = g_params.looper_bars,
+                    .hw_pedal_en      = g_params.hw_pedal_en ? 1 : 0,
                     .gate_open_rms    = g_params.gate_open_rms,
                     .gate_close_rms   = g_params.gate_close_rms,
                     .onset_ratio      = g_params.onset_ratio,

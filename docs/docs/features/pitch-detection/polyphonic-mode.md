@@ -7,6 +7,8 @@ sidebar_label: Polyphonic Mode
 
 **Polyphonic Mode** lets you strum full multi-string guitar chords (up to 6 simultaneous voices) and hear every note of your chord tracked simultaneously in your polyphonic synthesizer.
 
+![Polyphonic Chords Mode Selector](/img/screenshots/card-tracking.png)
+
 ---
 
 ## How It Works (`main/dsp_poly_engine.c`)

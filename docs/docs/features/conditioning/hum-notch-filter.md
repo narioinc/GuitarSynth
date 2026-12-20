@@ -7,6 +7,8 @@ sidebar_label: 50/60 Hz Hum Notch
 
 Single-coil guitars (Stratocasters, Telecasters, P-90s) near laptops, monitors, or stage lighting often pick up strong **50 Hz** (India, Europe, UK, Australia) or **60 Hz** (North America, Japan) AC mains hum. That hum sits right next to the Low E string (`82.4 Hz`) and can degrade low-string clarity or trigger stray bass notes in Polyphonic mode.
 
+![50/60 Hz Mains Hum Notch Filter](/img/screenshots/card-gate-presets.png)
+
 ---
 
 ## How It Works

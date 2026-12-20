@@ -38,6 +38,10 @@ typedef enum {
     GS_CMD_HOLD_TOGGLE   = 6,
     GS_CMD_PRESET_POLY   = 7,
     GS_CMD_CALIB_NOISE   = 8,
+    GS_CMD_PANIC         = 9,
+    GS_CMD_LOOPER_REC    = 10,
+    GS_CMD_LOOPER_DUB    = 11,
+    GS_CMD_LOOPER_CLEAR  = 12,
 } gs_cmd_id_t;
 
 typedef struct __attribute__((packed)) {
@@ -63,13 +67,23 @@ typedef struct __attribute__((packed)) {
     uint8_t  scale_type;       // 0=Major, 1=Minor, 2=MinPent, 3=MajPent, 4=Dorian, 5=Phrygian
     uint8_t  arp_en;           // 0/1: Built-in Tempo-Synced Arpeggiator
     uint8_t  arp_bpm;          // 60..220
-    uint8_t  arp_pattern;      // 0=Up, 1=Down, 2=UpDown, 3=Random
+    uint8_t  arp_pattern;      // 0..11 (Up, Down, UpDn, Rand, UpDnEx, Conv, Div, Thumb, Order, Pulse, Euclid, Strum)
     uint8_t  arp_octaves;      // 1..2
     uint8_t  arp_div;          // 0=1/8, 1=1/16
+    uint8_t  arp_swing;        // 50..75 (%)
+    uint8_t  arp_gate_pct;     // 20..100 (%)
+    uint8_t  arp_ratchet_en;   // 0/1: Probability & 1/32 Ratchet fills
+    uint8_t  arp_ext_clk_en;   // 0/1: External USB MIDI Clock (0xF8) Sync
     uint8_t  hum_notch_hz;     // 0=Off, 50=50Hz, 60=60Hz
     uint8_t  subhop_en;        // 0/1: 0.5 ms overlapped sub-hop mode
     uint8_t  active_slot;      // 0..7 preset slot
-    uint8_t  chord_mode;       // 0=Off, 1=Maj, 2=Min, 3=Pwr5, 4=Sus2, 5=Sus4, 6=Maj7, 7=Min7, 8=Dom7, 9=Diatonic
+    uint8_t  chord_mode;       // 0=Off, 1..9 One-Note Chord Generator
+    uint8_t  chord_voicing;    // 0=Close, 1=1stInv, 2=2ndInv, 3=Drop2, 4=Wide
+    uint8_t  split_en;         // 0/1: Fretboard Dual-Zone MIDI Split
+    uint8_t  split_note;       // 40..72 (default 50 = D3)
+    uint8_t  split_high_ch;    // 0..15 (default 1 = Ch 2)
+    uint8_t  looper_bars;      // 1, 2, 4, 8
+    uint8_t  hw_pedal_en;      // 0/1: Hardware Footswitch (GPIO35)
     float    gate_open_rms;
     float    gate_close_rms;
     float    onset_ratio;
@@ -97,6 +111,9 @@ typedef struct __attribute__((packed)) {
     uint8_t  poly_count;
     uint8_t  poly_notes[6];
     uint8_t  timbre_brightness; // 0..127 live spectral centroid
+    uint8_t  looper_state;      // 0=IDLE, 1=REC, 2=PLAY, 3=OVERDUB
+    uint8_t  ext_clk_bpm;       // 0 if no external MIDI clock, else 40..240
+    uint16_t looper_events;     // Recorded MIDI note events in looper
     gs_wire_params_t params;
 } gs_wire_telem_t;
 

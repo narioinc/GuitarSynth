@@ -7,6 +7,8 @@ sidebar_label: Transpose & Harmony
 
 Extend your guitar's natural range into deep sub-bass territory or shimmering lead octaves—and layer an instant parallel harmony voice—right from the **Tracking & Expression** card.
 
+![Octave Transpose & Harmony 2nd Voice](/img/screenshots/card-tracking.png)
+
 ---
 
 ## Octave Transpose

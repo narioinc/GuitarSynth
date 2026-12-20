@@ -7,6 +7,8 @@ sidebar_label: Quick Start
 
 Follow these steps to go from power-on to playing your first synthesizer notes with your guitar.
 
+![GuitarSynth Live Web Control Panel](/img/screenshots/dashboard-full.png)
+
 ---
 
 ## Step 1: Connect Everything

@@ -7,6 +7,8 @@ sidebar_label: Noise Gate & Auto-Calibrator
 
 Single-coil pickups, high-output humbuckers, and different rooms all have different ambient noise floors. GuitarSynth's **Adaptive Hysteresis Noise Gate** and **1-Button Quiet-Floor Auto-Calibrator** eliminate false triggers when your hands are off the guitar while preserving long, natural note sustain.
 
+![Adaptive Noise Gate & 1-Button Auto-Calibrator](/img/screenshots/card-gate-presets.png)
+
 ---
 
 ## 1-Button Quiet-Floor Auto-Calibrator

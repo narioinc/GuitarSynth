@@ -7,6 +7,8 @@ sidebar_label: Velocity & Sustain Hold
 
 Control how your pick dynamics translate to synth volume/attack—and latch chords or arpeggios hands-free with **Sustain Hold**.
 
+![Velocity Curve & Sustain Hold Controls](/img/screenshots/card-tracking.png)
+
 ---
 
 ## Velocity Response Curves

@@ -5,18 +5,19 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>GuitarSynth — Low-Latency Guitar-to-MIDI</title>
 <style>
-  :root{--bg:#0b0f17;--card:#141b29;--border:#243047;--accent:#38bdf8;--green:#22c55e;--amber:#f59e0b;--text:#e2e8f0;--muted:#94a3b8}
+  :root{--bg:#0b0f17;--card:#141b29;--border:#243047;--accent:#38bdf8;--green:#22c55e;--amber:#f59e0b;--red:#ef4444;--text:#e2e8f0;--muted:#94a3b8}
   *{box-sizing:border-box;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
-  body{margin:0;background:var(--bg);color:var(--text);padding:16px;max-width:1120px;margin-inline:auto}
+  body{margin:0;background:var(--bg);color:var(--text);padding:16px;max-width:1160px;margin-inline:auto}
   header{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:16px}
   h1{margin:0;font-size:1.35rem;letter-spacing:.3px}
   .badges{display:flex;gap:8px;flex-wrap:wrap}
   .badge{padding:4px 10px;border-radius:999px;font-size:.78rem;font-weight:600;background:#1e293b;color:var(--muted);border:1px solid var(--border)}
   .badge.ok{background:#052e16;color:#4ade80;border-color:#166534}
   .badge.warn{background:#451a03;color:#fbbf24;border-color:#92400e}
-  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px}
+  .badge.rec{background:#450a0a;color:#f87171;border-color:#991b1b}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:14px}
   .card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px}
-  .card h2{margin:0 0 12px;font-size:.92rem;color:var(--accent);text-transform:uppercase;letter-spacing:.8px;display:flex;justify-content:space-between;align-items:center}
+  .card h2{margin:0 0 12px;font-size:.9rem;color:var(--accent);text-transform:uppercase;letter-spacing:.8px;display:flex;justify-content:space-between;align-items:center}
   .tuner{text-align:center;padding:6px 0}
   .note{font-size:3.1rem;font-weight:800;line-height:1.1;color:#fff;min-height:3.4rem}
   .hz{font-size:.92rem;color:var(--muted);margin-top:4px}
@@ -33,6 +34,7 @@
   button.active{background:var(--accent);color:#04121f;border-color:var(--accent)}
   button.action{background:#1d4ed8;border-color:#2563eb}
   button.good{background:#15803d;border-color:#16a34a}
+  button.danger{background:#991b1b;border-color:#dc2626}
   .ctrl{margin-bottom:9px}
   .ctrl label{display:flex;justify-content:space-between;font-size:.8rem;color:var(--muted);margin-bottom:3px}
   .ctrl label span{color:#fff;font-weight:600}
@@ -69,12 +71,13 @@
     <div class="bar-wrap"><div class="bar timbre" id="brBar"></div></div>
     <div class="stats">
       <div class="stat"><div class="v" id="dspUs">--</div><div class="l">DSP µs (Max)</div></div>
-      <div class="stat"><div class="v" id="pkts">--</div><div class="l">USB Pkts / Err</div></div>
+      <div class="stat"><div class="v" id="pkts">--</div><div class="l">Audio Pkts / Err</div></div>
       <div class="stat"><div class="v" id="midiTx">--</div><div class="l">MIDI TX / Scale</div></div>
     </div>
     <div class="btn-row" style="margin-top:12px;margin-bottom:0">
-      <button id="btnHold" onclick="sendCmd(6)">Sustain Hold (CC#64)</button>
-      <button class="action" onclick="sendCmd(3)">Test Arpeggio</button>
+      <button id="btnHold" onclick="sendCmd(6)">Sustain Hold</button>
+      <button class="danger" onclick="sendCmd(9)">Panic</button>
+      <button class="action" onclick="sendCmd(3)">Test Note</button>
       <button onclick="sendCmd(4)">Reset Max µs</button>
     </div>
   </div>
@@ -114,31 +117,40 @@
         <select id="pChan" onchange="pushParams()">
           <option value="2">L + R Mix</option><option value="0">Left Only</option><option value="1">Right Only</option>
         </select></div>
-      <div><label style="font-size:.75rem;color:var(--muted)">MIDI Channel</label>
+      <div><label style="font-size:.75rem;color:var(--muted)">Primary MIDI Channel</label>
         <select id="pMidiCh" onchange="pushParams()">
           <option value="0">Ch 1</option><option value="1">Ch 2</option><option value="2">Ch 3</option><option value="3">Ch 4</option>
         </select></div>
     </div>
     <div class="tog"><span>Timbre Expression (CC#74 + Aftertouch)</span><input type="checkbox" id="tTimbre" onchange="pushParams()"></div>
     <div class="tog"><span>0.5 ms Overlapped Sub-Hop (2 kHz DSP)</span><input type="checkbox" id="tSubhop" onchange="pushParams()"></div>
+    <div class="tog"><span>Hardware Footswitch (Hold / Preset / Panic)</span><input type="checkbox" id="tPedal" onchange="pushParams()"></div>
   </div>
 
   <div class="card">
-    <h2>One-Note Chords, Scale &amp; Arpeggiator</h2>
-    <div class="ctrl">
-      <label>One-Note Chord Generator (Feeds Synth &amp; Arp)</label>
-      <select id="pChord" onchange="pushParams()">
-        <option value="0">Off (Single Note)</option>
-        <option value="1">Major Triad (1-3-5)</option>
-        <option value="2">Minor Triad (1-b3-5)</option>
-        <option value="3">Power Chord (1-5-8)</option>
-        <option value="4">Sus2 (1-2-5)</option>
-        <option value="5">Sus4 (1-4-5)</option>
-        <option value="6">Major 7th (1-3-5-7)</option>
-        <option value="7">Minor 7th (1-b3-5-b7)</option>
-        <option value="8">Dominant 7th (1-3-5-b7)</option>
-        <option value="9">Diatonic Smart Triad (In Key)</option>
-      </select>
+    <h2>One-Note Chords &amp; Scale Lock</h2>
+    <div class="row2">
+      <div><label style="font-size:.75rem;color:var(--muted)">Chord Generator</label>
+        <select id="pChord" onchange="pushParams()">
+          <option value="0">Off (Single Note)</option>
+          <option value="1">Major Triad (1-3-5)</option>
+          <option value="2">Minor Triad (1-b3-5)</option>
+          <option value="3">Power Chord (1-5-8)</option>
+          <option value="4">Sus2 (1-2-5)</option>
+          <option value="5">Sus4 (1-4-5)</option>
+          <option value="6">Major 7th</option>
+          <option value="7">Minor 7th</option>
+          <option value="8">Dominant 7th</option>
+          <option value="9">Diatonic Smart Triad</option>
+        </select></div>
+      <div><label style="font-size:.75rem;color:var(--muted)">Chord Voicing / Spread</label>
+        <select id="pVoicing" onchange="pushParams()">
+          <option value="0">Close (Root)</option>
+          <option value="1">1st Inversion</option>
+          <option value="2">2nd Inversion</option>
+          <option value="3">Drop-2 Open</option>
+          <option value="4">Wide Spread</option>
+        </select></div>
     </div>
     <hr style="border:none;border-top:1px solid var(--border);margin:10px 0">
     <div class="tog"><span>Scale Quantizer Lock</span><input type="checkbox" id="tScale" onchange="pushParams()"></div>
@@ -156,18 +168,64 @@
         </select></div>
     </div>
     <hr style="border:none;border-top:1px solid var(--border);margin:10px 0">
-    <div class="tog"><span>Guitar-Driven MIDI Arpeggiator</span><input type="checkbox" id="tArp" onchange="pushParams()"></div>
-    <div class="ctrl"><label>Arp Tempo (BPM) <span id="vBpm">120</span></label><input type="range" id="pBpm" min="60" max="220" step="1" oninput="uiVal('vBpm',this.value)" onchange="pushParams()"></div>
+    <div class="tog"><span>Fretboard Dual-Zone MIDI Split</span><input type="checkbox" id="tSplit" onchange="pushParams()"></div>
     <div class="row2">
-      <div><label style="font-size:.75rem;color:var(--muted)">Pattern</label>
+      <div><label style="font-size:.75rem;color:var(--muted)">Split Point (Low &lt; / High ≥)</label>
+        <select id="pSplitNote" onchange="pushParams()">
+          <option value="45">A2</option><option value="48">C3</option><option value="50" selected>D3</option>
+          <option value="52">E3</option><option value="55">G3</option><option value="57">A3</option><option value="60">C4</option>
+        </select></div>
+      <div><label style="font-size:.75rem;color:var(--muted)">High Zone MIDI Ch</label>
+        <select id="pSplitCh" onchange="pushParams()">
+          <option value="0">Ch 1</option><option value="1" selected>Ch 2</option><option value="2">Ch 3</option><option value="3">Ch 4</option>
+        </select></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Arpeggiator &amp; MIDI Micro-Looper <span id="bClk" class="badge" style="font-size:.68rem">INT CLK</span></h2>
+    <div class="tog"><span>Guitar-Driven MIDI Arpeggiator</span><input type="checkbox" id="tArp" onchange="pushParams()"></div>
+    <div class="row2">
+      <div class="ctrl" style="margin:0"><label>Tempo (BPM) <span id="vBpm">120</span></label><input type="range" id="pBpm" min="60" max="220" step="1" oninput="uiVal('vBpm',this.value)" onchange="pushParams()"></div>
+      <div style="display:flex;align-items:flex-end"><button class="action" style="width:100%" onclick="tapTempo()">Tap Tempo</button></div>
+    </div>
+    <div class="row2">
+      <div><label style="font-size:.75rem;color:var(--muted)">Pattern (12 Modes)</label>
         <select id="pArpPat" onchange="pushParams()">
-          <option value="0">Up</option><option value="1">Down</option><option value="2">Up-Down</option><option value="3">Random</option>
+          <option value="0">Up</option><option value="1">Down</option>
+          <option value="2">Up-Down (Inclusive)</option><option value="4">Up-Down (Exclusive)</option>
+          <option value="3">Random</option><option value="5">Converge (Outside-In)</option>
+          <option value="6">Diverge (Inside-Out)</option><option value="7">Thumb / Pedal Bass</option>
+          <option value="8">As Played (Order)</option><option value="9">Chord Pulse (Trance Gate)</option>
+          <option value="10">Euclidean Rhythm (5/16)</option><option value="11">Strum / Harp Roll</option>
         </select></div>
       <div><label style="font-size:.75rem;color:var(--muted)">Rate &amp; Octaves</label>
         <div class="row2" style="margin:0">
           <select id="pArpDiv" onchange="pushParams()"><option value="0">1/8</option><option value="1" selected>1/16</option></select>
           <select id="pArpOct" onchange="pushParams()"><option value="1">1 Oct</option><option value="2">2 Oct</option></select>
         </div></div>
+    </div>
+    <div class="row2">
+      <div class="ctrl" style="margin:0"><label>Swing <span id="vSwing">50</span>%</label><input type="range" id="pSwing" min="50" max="75" step="1" oninput="uiVal('vSwing',this.value)" onchange="pushParams()"></div>
+      <div class="ctrl" style="margin:0"><label>Gate Length <span id="vGate">75</span>%</label><input type="range" id="pGate" min="20" max="100" step="5" oninput="uiVal('vGate',this.value)" onchange="pushParams()"></div>
+    </div>
+    <div class="tog"><span>Probability &amp; 1/32 Ratchet Fills</span><input type="checkbox" id="tRatchet" onchange="pushParams()"></div>
+    <div class="tog"><span>External USB MIDI Clock Sync (0xF8)</span><input type="checkbox" id="tExtClk" onchange="pushParams()"></div>
+    <hr style="border:none;border-top:1px solid var(--border);margin:10px 0">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+      <span style="font-size:.82rem;font-weight:600">MIDI Micro-Looper</span>
+      <span id="bLoop" class="badge">IDLE (0 ev)</span>
+    </div>
+    <div class="row2">
+      <select id="pLoopBars" onchange="pushParams()">
+        <option value="1">1 Bar</option><option value="2" selected>2 Bars</option>
+        <option value="4">4 Bars</option><option value="8">8 Bars</option>
+      </select>
+      <div class="btn-row" style="margin:0">
+        <button id="btnLoopRec" class="danger" onclick="sendCmd(10)">Rec/Play</button>
+        <button id="btnLoopDub" onclick="sendCmd(11)">Dub</button>
+        <button onclick="sendCmd(12)">Clear</button>
+      </div>
     </div>
   </div>
 
@@ -191,18 +249,14 @@
   </div>
 
   <div class="card">
-    <h2>Live Logs</h2>
+    <h2>Live Logs &amp; System</h2>
     <pre id="logs">Waiting for telemetry...</pre>
-  </div>
-
-  <div class="card">
-    <h2>Wi-Fi &amp; Firmware Update</h2>
+    <hr style="border:none;border-top:1px solid var(--border);margin:10px 0">
     <div class="row2">
       <input type="text" id="wSsid" placeholder="Wi-Fi SSID">
       <input type="password" id="wPass" placeholder="Password">
     </div>
     <div class="btn-row"><button class="action" onclick="saveWifi()">Save Wi-Fi &amp; Reboot</button></div>
-    <hr style="border:none;border-top:1px solid var(--border);margin:10px 0">
     <div class="ctrl"><label>Firmware Image (.bin)</label><input type="file" id="otaFile" accept=".bin"></div>
     <div class="btn-row" style="margin-bottom:0"><button onclick="uploadOta()">Upload Firmware</button><span id="otaMsg" style="font-size:.8rem;color:var(--muted);align-self:center"></span></div>
   </div>
@@ -210,9 +264,26 @@
 
 <script>
 const NAMES=["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"];
-let synced=false, activeSlot=0;
+const LOOP_ST=["IDLE","REC","PLAY","OVERDUB"];
+let synced=false, activeSlot=0, tapTimes=[];
 function uiVal(id,v){document.getElementById(id).textContent=v;}
 function noteName(n){return n<0?"---":NAMES[n%12]+(Math.floor(n/12)-1);}
+
+function tapTempo(){
+  const now=performance.now();
+  if(tapTimes.length && now-tapTimes[tapTimes.length-1]>2000) tapTimes=[];
+  tapTimes.push(now);
+  if(tapTimes.length>5) tapTimes.shift();
+  if(tapTimes.length>=2){
+    let sum=0;
+    for(let i=1;i<tapTimes.length;i++) sum+=(tapTimes[i]-tapTimes[i-1]);
+    let bpm=Math.round(60000/(sum/(tapTimes.length-1)));
+    bpm=Math.max(60,Math.min(220,bpm));
+    document.getElementById('pBpm').value=bpm;
+    uiVal('vBpm',bpm);
+    pushParams();
+  }
+}
 
 function renderSlots(){
   const el=document.getElementById('slotBtns');
@@ -230,11 +301,16 @@ async function poll(){
   try{
     const r=await fetch('/api/status');
     const d=await r.json();
-    const setB=(id,txt,ok)=>{const e=document.getElementById(id);e.textContent=txt;e.className='badge '+(ok?'ok':'warn');};
-    setB('bLink','ENGINE: '+(d.sdio_ok?'ONLINE':'WAIT'),d.sdio_ok);
-    setB('bNux','AUDIO: '+(d.nux_streaming?'48kHz RUN':'WAIT'),d.nux_streaming);
-    setB('bMidi','MIDI: '+(d.midi_mounted?'READY':'WAIT'),d.midi_mounted);
-    setB('bWifi',d.wifi_mode+': '+d.ip,d.wifi_mode==='STA');
+    const setB=(id,txt,cls)=>{const e=document.getElementById(id);e.textContent=txt;e.className='badge '+cls;};
+    setB('bLink','ENGINE: '+(d.sdio_ok?'ONLINE':'WAIT'),d.sdio_ok?'ok':'warn');
+    setB('bNux','AUDIO: '+(d.nux_streaming?'48kHz RUN':'WAIT'),d.nux_streaming?'ok':'warn');
+    setB('bMidi','MIDI: '+(d.midi_mounted?'READY':'WAIT'),d.midi_mounted?'ok':'warn');
+    setB('bWifi',d.wifi_mode+': '+d.ip,d.wifi_mode==='STA'?'ok':'warn');
+
+    const ls=d.looper_state||0;
+    setB('bLoop',LOOP_ST[ls]+' ('+(d.looper_events||0)+' ev)',ls===1?'rec':(ls>=2?'ok':''));
+    setB('bClk',(d.params.arp_ext_clk_en && d.ext_clk_bpm>=40)?('EXT '+d.ext_clk_bpm+' BPM'):'INT CLK',
+         (d.params.arp_ext_clk_en && d.ext_clk_bpm>=40)?'ok':'');
 
     if(d.params.mode===2 && d.poly_notes && d.poly_notes.length>0){
       document.getElementById('note').textContent=d.poly_notes.map(noteName).join(' ');
@@ -270,15 +346,25 @@ async function poll(){
       document.getElementById('pVel').value=p.vel_curve;
       document.getElementById('tTimbre').checked=!!p.timbre_cc_en;
       document.getElementById('tSubhop').checked=!!p.subhop_en;
+      document.getElementById('tPedal').checked=!!p.hw_pedal_en;
       document.getElementById('pChord').value=p.chord_mode||0;
+      document.getElementById('pVoicing').value=p.chord_voicing||0;
       document.getElementById('tScale').checked=!!p.scale_en;
       document.getElementById('pRoot').value=p.scale_root;
       document.getElementById('pScale').value=p.scale_type;
+      document.getElementById('tSplit').checked=!!p.split_en;
+      document.getElementById('pSplitNote').value=p.split_note||50;
+      document.getElementById('pSplitCh').value=p.split_high_ch||1;
       document.getElementById('tArp').checked=!!p.arp_en;
       document.getElementById('pBpm').value=p.arp_bpm; uiVal('vBpm',p.arp_bpm);
       document.getElementById('pArpPat').value=p.arp_pattern;
       document.getElementById('pArpDiv').value=p.arp_div;
       document.getElementById('pArpOct').value=p.arp_octaves;
+      document.getElementById('pSwing').value=p.arp_swing||50; uiVal('vSwing',p.arp_swing||50);
+      document.getElementById('pGate').value=p.arp_gate_pct||75; uiVal('vGate',p.arp_gate_pct||75);
+      document.getElementById('tRatchet').checked=!!p.arp_ratchet_en;
+      document.getElementById('tExtClk').checked=!!p.arp_ext_clk_en;
+      document.getElementById('pLoopBars').value=p.looper_bars||2;
       document.getElementById('pNotch').value=p.hum_notch_hz;
       document.getElementById('pGo').value=p.gate_open_rms.toFixed(3); uiVal('vGo',p.gate_open_rms.toFixed(3));
       document.getElementById('pGc').value=p.gate_close_rms.toFixed(4); uiVal('vGc',p.gate_close_rms.toFixed(4));
@@ -312,15 +398,25 @@ async function pushParams(){
     vel_curve: +document.getElementById('pVel').value,
     timbre_cc_en: document.getElementById('tTimbre').checked?1:0,
     subhop_en: document.getElementById('tSubhop').checked?1:0,
+    hw_pedal_en: document.getElementById('tPedal').checked?1:0,
     chord_mode: +document.getElementById('pChord').value,
+    chord_voicing: +document.getElementById('pVoicing').value,
     scale_en: document.getElementById('tScale').checked?1:0,
     scale_root: +document.getElementById('pRoot').value,
     scale_type: +document.getElementById('pScale').value,
+    split_en: document.getElementById('tSplit').checked?1:0,
+    split_note: +document.getElementById('pSplitNote').value,
+    split_high_ch: +document.getElementById('pSplitCh').value,
     arp_en: document.getElementById('tArp').checked?1:0,
     arp_bpm: +document.getElementById('pBpm').value,
     arp_pattern: +document.getElementById('pArpPat').value,
     arp_div: +document.getElementById('pArpDiv').value,
     arp_octaves: +document.getElementById('pArpOct').value,
+    arp_swing: +document.getElementById('pSwing').value,
+    arp_gate_pct: +document.getElementById('pGate').value,
+    arp_ratchet_en: document.getElementById('tRatchet').checked?1:0,
+    arp_ext_clk_en: document.getElementById('tExtClk').checked?1:0,
+    looper_bars: +document.getElementById('pLoopBars').value,
     hum_notch_hz: +document.getElementById('pNotch').value,
     gate_open_rms: +document.getElementById('pGo').value,
     gate_close_rms: +document.getElementById('pGc').value,

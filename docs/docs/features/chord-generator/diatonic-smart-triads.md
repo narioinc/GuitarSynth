@@ -7,6 +7,8 @@ sidebar_label: Diatonic Smart Triads
 
 With fixed chord modes (like `Major Triad`), moving up a scale plays parallel major chords—which can sound "out of key." **`Diatonic Smart Triad (In Key)`** solves this by automatically choosing the **musically correct Major, Minor, or Diminished triad** for every note you play!
 
+![Diatonic Smart Triad with Root Key & Scale Type](/img/screenshots/card-chords-scale-split.png)
+
 ---
 
 ## How It Works

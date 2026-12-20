@@ -7,6 +7,8 @@ sidebar_label: 8-Slot Preset Bank
 
 Save up to **8 complete GuitarSynth rigs** directly into the ESP32-P4's non-volatile flash memory (NVS)—surviving reboots and power cycles—and recall them from either the Web App or an external MIDI foot controller / DAW!
 
+![8-Slot Preset Bank](/img/screenshots/card-gate-presets.png)
+
 ---
 
 ## What Each Preset Slot Saves

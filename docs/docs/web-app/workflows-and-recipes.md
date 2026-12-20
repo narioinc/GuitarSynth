@@ -7,6 +7,8 @@ sidebar_label: Workflows & Recipes
 
 The real power of `http://guitarsynth.local` comes from combining features together and saving them into the **8-Slot Preset Bank** for instant recall. Here are four battle-tested rig recipes to get you started.
 
+![GuitarSynth Rig Controls](/img/screenshots/dashboard-full.png)
+
 ---
 
 ## Recipe 1: One-Finger Synthwave Arpeggiator

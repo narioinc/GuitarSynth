@@ -7,6 +7,8 @@ sidebar_label: Fixed Chord Voicings
 
 The **One-Note Chord Generator** transforms any single plucked guitar note into a full multi-voice MIDI chord in real time—with zero added latency and clean per-root voice release.
 
+![One-Note Chord Generator & Voicing Spread](/img/screenshots/card-chords-scale-split.png)
+
 ---
 
 ## Available Fixed Chord Modes

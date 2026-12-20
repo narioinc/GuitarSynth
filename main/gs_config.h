@@ -59,13 +59,23 @@ typedef struct {
     volatile uint8_t         scale_type;        // 0..5
     volatile bool            arp_en;            // Guitar-driven MIDI Arpeggiator
     volatile uint8_t         arp_bpm;           // 60..220 BPM
-    volatile uint8_t         arp_pattern;       // 0=Up, 1=Down, 2=UpDown, 3=Random
+    volatile uint8_t         arp_pattern;       // 0..11
     volatile uint8_t         arp_octaves;       // 1..2
     volatile uint8_t         arp_div;           // 0=1/8, 1=1/16
+    volatile uint8_t         arp_swing;         // 50..75 (%)
+    volatile uint8_t         arp_gate_pct;      // 20..100 (%)
+    volatile bool            arp_ratchet_en;    // Probability & 1/32 ratchets
+    volatile bool            arp_ext_clk_en;    // External USB MIDI Clock sync
     volatile uint8_t         hum_notch_hz;      // 0=Off, 50, 60
     volatile bool            subhop_en;         // 0.5 ms overlapped sub-hop mode
     volatile uint8_t         active_slot;       // 0..7 NVS preset slot
     volatile uint8_t         chord_mode;        // 0=Off, 1..9 One-Note Chord Generator
+    volatile uint8_t         chord_voicing;     // 0=Close, 1=1stInv, 2=2ndInv, 3=Drop2, 4=Wide
+    volatile bool            split_en;          // Fretboard Dual-Zone MIDI Split
+    volatile uint8_t         split_note;        // 40..72 (default 50 = D3)
+    volatile uint8_t         split_high_ch;     // 0..15 (default 1 = Ch 2)
+    volatile uint8_t         looper_bars;       // 1, 2, 4, 8
+    volatile bool            hw_pedal_en;       // Hardware footswitch enable
     volatile float           gate_open_rms;     // Note-on energy floor (0..1)
     volatile float           gate_close_rms;    // Note-off hysteresis floor (0..1)
     volatile float           onset_ratio;       // Fast/slow RMS ratio for pick retrigger
@@ -100,6 +110,9 @@ typedef struct {
     volatile uint8_t  poly_count;
     volatile uint8_t  poly_notes[6];
     volatile uint8_t  timbre_brightness;
+    volatile uint8_t  looper_state;      // 0=IDLE, 1=REC, 2=PLAY, 3=OVERDUB
+    volatile uint8_t  ext_clk_bpm;       // 0 if none, else 40..240
+    volatile uint16_t looper_events;
 } gs_telemetry_t;
 
 // ============================================================================

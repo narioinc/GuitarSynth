@@ -7,6 +7,8 @@ sidebar_label: Scale Quantizer
 
 The **Scale Quantizer** snaps every detected guitar note to the nearest valid pitch in your chosen musical key and scale—making it impossible to hit a "wrong" note during fast improvisation or live synth performances.
 
+![Scale Quantizer Lock Controls](/img/screenshots/card-chords-scale-split.png)
+
 ---
 
 ## Supported Scales
