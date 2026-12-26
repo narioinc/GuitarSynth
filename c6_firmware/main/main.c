@@ -108,6 +108,13 @@ static bool sdio_send_frame(gs_msg_type_t type, const void *payload, uint16_t le
     return true;
 }
 
+static char s_ip_str[20]   = "0.0.0.0";
+static char s_wifi_mode[8] = "INIT";
+static int  s_retry_cnt    = 0;
+static int  s_last_disc_reason = 0;
+static bool s_http_started = false;
+static char s_wifi_ssid_used[33] = DEFAULT_WIFI_SSID;
+
 static void sdio_slave_rx_task(void *arg)
 {
     (void)arg;
@@ -131,6 +138,14 @@ static void sdio_slave_rx_task(void *arg)
                         memcpy(tmp, pl, n);
                         tmp[n] = '\0';
                         append_log_line(tmp);
+                    }
+                    // Send periodic C6 Wi-Fi/HTTP status heartbeat to P4 console every ~5s
+                    if ((s_sdio_rx_cnt % 100) == 15) {
+                        char hb[160];
+                        snprintf(hb, sizeof(hb), "[C6] mode=%s ip=%s ssid='%s' http=%d retries=%d disc=%d",
+                                 s_wifi_mode, s_ip_str, s_wifi_ssid_used,
+                                 s_http_started ? 1 : 0, s_retry_cnt, s_last_disc_reason);
+                        sdio_send_frame(GS_MSG_LOG, hb, (uint16_t)strlen(hb));
                     }
                 }
             }
@@ -168,16 +183,14 @@ static EventGroupHandle_t s_wifi_ev;
 #define WIFI_CONNECTED_BIT BIT0
 #define WIFI_FAIL_BIT      BIT1
 
-static char s_ip_str[20]   = "0.0.0.0";
-static char s_wifi_mode[8] = "INIT";
-static int  s_retry_cnt    = 0;
-
 static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg;
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
         esp_wifi_connect();
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        wifi_event_sta_disconnected_t *d = (wifi_event_sta_disconnected_t *)data;
+        s_last_disc_reason = d ? d->reason : -1;
         if (s_retry_cnt < 10) {
             s_retry_cnt++;
             esp_wifi_connect();
@@ -257,9 +270,10 @@ static void init_wifi(void)
     }
 
     wifi_config_t sta_cfg = {0};
+    snprintf(s_wifi_ssid_used, sizeof(s_wifi_ssid_used), "%s", ssid);
     snprintf((char *)sta_cfg.sta.ssid, sizeof(sta_cfg.sta.ssid), "%s", ssid);
     snprintf((char *)sta_cfg.sta.password, sizeof(sta_cfg.sta.password), "%s", pass);
-    sta_cfg.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+    sta_cfg.sta.threshold.authmode = WIFI_AUTH_OPEN;
 
     ESP_LOGI(TAG, "Connecting Wi-Fi STA to '%s'...", ssid);
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
@@ -270,7 +284,10 @@ static void init_wifi(void)
                                            pdFALSE, pdFALSE, pdMS_TO_TICKS(15000));
     if (bits & WIFI_CONNECTED_BIT) {
         start_mdns();
-        append_log_line("[C6] Wi-Fi STA connected to CerebrumCortex -> http://guitarsynth.local");
+        char msg[128];
+        snprintf(msg, sizeof(msg), "[C6] Wi-Fi STA connected -> http://%s (http://guitarsynth.local)", s_ip_str);
+        append_log_line(msg);
+        sdio_send_frame(GS_MSG_LOG, msg, (uint16_t)strlen(msg));
     } else {
         // Fallback to AP + Captive Portal!
         ESP_LOGW(TAG, "STA connect failed; starting AP Captive Portal '%s'", AP_FALLBACK_SSID);
@@ -291,7 +308,9 @@ static void init_wifi(void)
         strcpy(s_ip_str, "192.168.4.1");
         xTaskCreate(captive_dns_task, "dns_cp", 3072, NULL, 3, NULL);
         start_mdns();
-        append_log_line("[C6] AP Captive Portal active: GuitarSynth-Setup (192.168.4.1)");
+        const char *ap_msg = "[C6] AP Captive Portal active: GuitarSynth-Setup (http://192.168.4.1)";
+        append_log_line(ap_msg);
+        sdio_send_frame(GS_MSG_LOG, ap_msg, (uint16_t)strlen(ap_msg));
     }
 }
 
@@ -382,7 +401,7 @@ static esp_err_t status_get_handler(httpd_req_t *req)
         "\"arp_en\":%u,\"arp_bpm\":%u,\"arp_pattern\":%u,\"arp_octaves\":%u,\"arp_div\":%u,"
         "\"arp_swing\":%u,\"arp_gate_pct\":%u,\"arp_ratchet_en\":%u,\"arp_ext_clk_en\":%u,"
         "\"hum_notch_hz\":%u,\"subhop_en\":%u,\"chord_mode\":%u,\"chord_voicing\":%u,"
-        "\"split_en\":%u,\"split_note\":%u,\"split_high_ch\":%u,\"looper_bars\":%u,\"hw_pedal_en\":%u,\"dsp_opt_flags\":%u,"
+        "\"split_en\":%u,\"split_note\":%u,\"split_high_ch\":%u,\"looper_bars\":%u,\"hw_pedal_en\":%u,"
         "\"active_slot\":%u,"
         "\"gate_open_rms\":%.4f,\"gate_close_rms\":%.4f,"
         "\"onset_ratio\":%.2f,\"clarity_thresh\":%.3f},"
@@ -417,7 +436,6 @@ static esp_err_t status_get_handler(httpd_req_t *req)
         (unsigned)s_telem.params.chord_voicing, (unsigned)s_telem.params.split_en,
         (unsigned)s_telem.params.split_note, (unsigned)s_telem.params.split_high_ch,
         (unsigned)s_telem.params.looper_bars, (unsigned)s_telem.params.hw_pedal_en,
-        (unsigned)s_telem.params.dsp_opt_flags,
         (unsigned)s_telem.params.active_slot,
         s_telem.params.gate_open_rms, s_telem.params.gate_close_rms,
         s_telem.params.onset_ratio, s_telem.params.clarity_thresh,
@@ -490,7 +508,6 @@ static esp_err_t params_post_handler(httpd_req_t *req)
         if (json_get_num(body, "split_high_ch", &v))    wp.split_high_ch = (uint8_t)v;
         if (json_get_num(body, "looper_bars", &v))      wp.looper_bars = (uint8_t)v;
         if (json_get_num(body, "hw_pedal_en", &v))      wp.hw_pedal_en = (uint8_t)v;
-        if (json_get_num(body, "dsp_opt_flags", &v))    wp.dsp_opt_flags = (uint8_t)v;
         if (json_get_num(body, "gate_open_rms", &v))    wp.gate_open_rms = (float)v;
         if (json_get_num(body, "gate_close_rms", &v))   wp.gate_close_rms = (float)v;
         if (json_get_num(body, "onset_ratio", &v))      wp.onset_ratio = (float)v;
@@ -602,6 +619,7 @@ static void start_http_server(void)
     httpd_register_uri_handler(srv, &u_wifi);
     httpd_register_uri_handler(srv, &u_ota);
     httpd_register_err_handler(srv, HTTPD_404_NOT_FOUND, captive_redirect_handler);
+    s_http_started = true;
 }
 
 void app_main(void)

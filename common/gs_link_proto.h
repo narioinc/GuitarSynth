@@ -84,7 +84,6 @@ typedef struct __attribute__((packed)) {
     uint8_t  split_high_ch;    // 0..15 (default 1 = Ch 2)
     uint8_t  looper_bars;      // 1, 2, 4, 8
     uint8_t  hw_pedal_en;      // 0/1: Hardware Footswitch (GPIO35)
-    uint8_t  dsp_opt_flags;    // bit0=Pyramid, bit1=TKEO/Legato, bit2=1EuroPB, bit3=InharmSieve, bit4=PolyNNLS, bit5=PolyphaseFIR
     float    gate_open_rms;
     float    gate_close_rms;
     float    onset_ratio;

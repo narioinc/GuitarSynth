@@ -253,8 +253,8 @@ static pitch_result_t estimate_pitch_hybrid(const float *hist_buf, float clarity
     pitch_result_t res = {0};
     *out_scale = 0;
 
-    const bool opt_pyramid = (g_params.dsp_opt_flags & 0x01u) != 0;
-    const bool opt_sieve   = (g_params.dsp_opt_flags & 0x08u) != 0;
+    const bool opt_pyramid = true;
+    const bool opt_sieve   = true;
 
     const int max_W      = 144;
     const int start_norm = DECIM_HIST_LEN - max_W - MAX_LAG_12K - 2;
@@ -616,8 +616,8 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
     const float onset_ratio     = g_params.onset_ratio;
     const float pb_range        = (float)g_params.pitch_bend_range;
     const uint8_t expr_cc       = g_params.expr_cc_num;
-    const bool opt_tkeo         = (g_params.dsp_opt_flags & 0x02u) != 0;
-    const bool opt_one_euro     = (g_params.dsp_opt_flags & 0x04u) != 0;
+    const bool opt_tkeo         = true;
+    const bool opt_one_euro     = true;
 
     *out_just_onset = false;
 
@@ -914,7 +914,7 @@ static void process_audio_chunk(const int16_t *pcm48, int n48, float dt_ms)
     float decim12_new[GS_HOP_SAMPLES_12K];
 
     bool use_notch     = (s_hum_notch_cfg == 50 || s_hum_notch_cfg == 60);
-    bool use_fir_decim = (g_params.dsp_opt_flags & 0x20u) != 0;
+    bool use_fir_decim = true;
     bool use_track_lpf = (cur_mode != GS_MODE_POLYPHONIC) && s_sm.note_active &&
                          (s_sm.attack_window_hops == 0) && (s_sm.track_lpf_alpha < 0.99f);
     float t_alpha = use_track_lpf ? s_sm.track_lpf_alpha : 1.0f;
@@ -1065,9 +1065,7 @@ static void process_audio_chunk(const int16_t *pcm48, int n48, float dt_ms)
     } else {
         g_telem.poly_count = 0;
         // Optimization #4: Keep 48-note resonator bank updated in background (~4 us) as Stiff-String Sieve prior!
-        if ((g_params.dsp_opt_flags & 0x08u) != 0) {
-            dsp_poly_update_resonators_12k(decim12_new, n12);
-        }
+        dsp_poly_update_resonators_12k(decim12_new, n12);
         pitch_result_t pr = {0};
         uint8_t scale = 0;
         float gate_level = (hop_rms > s_sm.env_gate) ? hop_rms : s_sm.env_gate;

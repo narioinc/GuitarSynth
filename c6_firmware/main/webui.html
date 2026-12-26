@@ -125,14 +125,6 @@
     <div class="tog"><span>Timbre Expression (CC#74 + Aftertouch)</span><input type="checkbox" id="tTimbre" onchange="pushParams()"></div>
     <div class="tog"><span>0.5 ms Overlapped Sub-Hop (2 kHz DSP)</span><input type="checkbox" id="tSubhop" onchange="pushParams()"></div>
     <div class="tog"><span>Hardware Footswitch (Hold / Preset / Panic)</span><input type="checkbox" id="tPedal" onchange="pushParams()"></div>
-    <hr style="border:none;border-top:1px solid var(--border);margin:8px 0">
-    <div style="font-size:.74rem;color:var(--accent);text-transform:uppercase;letter-spacing:.6px;margin-bottom:6px">Extreme DSP Engine Optimizations</div>
-    <div class="tog"><span>Fast Lag Pyramid + Sustain Prior</span><input type="checkbox" id="oPyr" checked onchange="pushParams()"></div>
-    <div class="tog"><span>TKEO Onset + Adaptive Cooldown</span><input type="checkbox" id="oTkeo" checked onchange="pushParams()"></div>
-    <div class="tog"><span>1-Euro Adaptive Pitch Bend Filter</span><input type="checkbox" id="o1Eur" checked onchange="pushParams()"></div>
-    <div class="tog"><span>Stiff-String Inharmonicity Sieve</span><input type="checkbox" id="oSieve" checked onchange="pushParams()"></div>
-    <div class="tog"><span>Polyphonic NNLS / OMP Solver</span><input type="checkbox" id="oNnls" checked onchange="pushParams()"></div>
-    <div class="tog"><span>32-Tap Polyphase FIR Decimator</span><input type="checkbox" id="oFir" checked onchange="pushParams()"></div>
   </div>
 
   <div class="card">
@@ -355,13 +347,6 @@ async function poll(){
       document.getElementById('tTimbre').checked=!!p.timbre_cc_en;
       document.getElementById('tSubhop').checked=!!p.subhop_en;
       document.getElementById('tPedal').checked=!!p.hw_pedal_en;
-      const fl=(p.dsp_opt_flags!==undefined)?p.dsp_opt_flags:63;
-      document.getElementById('oPyr').checked=!!(fl&1);
-      document.getElementById('oTkeo').checked=!!(fl&2);
-      document.getElementById('o1Eur').checked=!!(fl&4);
-      document.getElementById('oSieve').checked=!!(fl&8);
-      document.getElementById('oNnls').checked=!!(fl&16);
-      document.getElementById('oFir').checked=!!(fl&32);
       document.getElementById('pChord').value=p.chord_mode||0;
       document.getElementById('pVoicing').value=p.chord_voicing||0;
       document.getElementById('tScale').checked=!!p.scale_en;
@@ -414,12 +399,6 @@ async function pushParams(){
     timbre_cc_en: document.getElementById('tTimbre').checked?1:0,
     subhop_en: document.getElementById('tSubhop').checked?1:0,
     hw_pedal_en: document.getElementById('tPedal').checked?1:0,
-    dsp_opt_flags: (document.getElementById('oPyr').checked?1:0)
-                 | (document.getElementById('oTkeo').checked?2:0)
-                 | (document.getElementById('o1Eur').checked?4:0)
-                 | (document.getElementById('oSieve').checked?8:0)
-                 | (document.getElementById('oNnls').checked?16:0)
-                 | (document.getElementById('oFir').checked?32:0),
     chord_mode: +document.getElementById('pChord').value,
     chord_voicing: +document.getElementById('pVoicing').value,
     scale_en: document.getElementById('tScale').checked?1:0,

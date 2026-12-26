@@ -133,7 +133,7 @@ void dsp_poly_process_block_12k(const float *samples_12k, int count, float hop_r
     // 1. Update all 48 energy-squared complex resonators
     dsp_poly_update_resonators_12k(samples_12k, count);
 
-    bool use_nnls = (g_params.dsp_opt_flags & 0x10u) != 0;
+    const bool use_nnls = true;
 
     // Evaluate every 2 ms in NNLS v2 mode (faster 6 ms chord lock) vs 4 ms legacy
     int eval_div_target = use_nnls ? 2 : 4;
