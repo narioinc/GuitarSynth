@@ -500,9 +500,10 @@ typedef struct {
     int      med_fill;
     float    env_gate;             // 0ms attack, 25ms release gate envelope
     float    env_fast;             // 8ms ripple-free RMS envelope
+    float    valley_rms;           // Local minimum RMS tracker (catches fast alternate-pick dips!)
     float    slow_rms;
-    float    slow_hfc;             // >3 kHz 2nd-derivative pick transient baseline
-    float    slow_tkeo;            // 3-sample Teager-Kaiser energy baseline
+    float    slow_hfc;             // >3 kHz 2nd-derivative pick transient baseline (transient-clamped)
+    float    slow_tkeo;            // 3-sample Teager-Kaiser energy baseline (transient-clamped)
     float    prev_midi_f;          // For 1-Euro velocity-adaptive pitch bend filter
     float    prev_hp1;
     float    prev_hp2;
@@ -631,9 +632,24 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
     float prev_slow_rms  = s_sm.slow_rms;
     float prev_slow_hfc  = s_sm.slow_hfc;
     float prev_slow_tkeo = s_sm.slow_tkeo;
-    s_sm.slow_rms  = 0.96f * s_sm.slow_rms  + 0.04f * s_sm.env_fast;
-    s_sm.slow_hfc  = 0.92f * s_sm.slow_hfc  + 0.08f * hop_hfc;
-    s_sm.slow_tkeo = 0.90f * s_sm.slow_tkeo + 0.10f * hop_tkeo;
+
+    // Asymmetric transient-clamped baselines:
+    // Prevent Hit #1 of a gallop/triplet from inflating the baseline and blinding Hit #2/#3!
+    float clamped_hfc  = (prev_slow_hfc  > 1e-6f && hop_hfc  > prev_slow_hfc  * 1.8f) ? (prev_slow_hfc  * 1.8f) : hop_hfc;
+    float clamped_tkeo = (prev_slow_tkeo > 1e-7f && hop_tkeo > prev_slow_tkeo * 1.8f) ? (prev_slow_tkeo * 1.8f) : hop_tkeo;
+    s_sm.slow_rms  = 0.95f * s_sm.slow_rms  + 0.05f * s_sm.env_fast;
+    s_sm.slow_hfc  = (hop_hfc  < prev_slow_hfc)  ? (0.86f * prev_slow_hfc  + 0.14f * hop_hfc)
+                                                 : (0.96f * prev_slow_hfc  + 0.04f * clamped_hfc);
+    s_sm.slow_tkeo = (hop_tkeo < prev_slow_tkeo) ? (0.84f * prev_slow_tkeo + 0.16f * hop_tkeo)
+                                                 : (0.96f * prev_slow_tkeo + 0.04f * clamped_tkeo);
+
+    // Track local RMS valley while note is ringing (catches brief pick-contact dip before rebound!)
+    if (!s_sm.note_active || hop_rms < s_sm.valley_rms) {
+        s_sm.valley_rms = hop_rms;
+    } else {
+        s_sm.valley_rms = 0.96f * s_sm.valley_rms + 0.04f * hop_rms;
+    }
+
     if (s_sm.onset_cooldown_hops > 0) s_sm.onset_cooldown_hops--;
     if (s_sm.attack_window_hops > 0)  s_sm.attack_window_hops--;
     if (s_sm.comb_hops_left > 0)      s_sm.comb_hops_left--;
@@ -658,34 +674,36 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
         return;
     }
 
-    // 2. True Pick-Attack Onset Detection (TKEO 3-sample instant energy + Pitch-Adaptive Cooldown!)
-    bool rms_spike  = (s_sm.env_fast > prev_slow_rms * onset_ratio) && (s_sm.env_fast > prev_slow_rms + 0.015f);
-    bool hfc_spike  = (hop_hfc > prev_slow_hfc * 4.0f) && (hop_hfc > 0.006f) && (hop_rms > gate_open);
-    bool tkeo_spike = opt_tkeo && (hop_tkeo > prev_slow_tkeo * 5.5f) && (hop_tkeo > 0.00018f) && (hop_rms > gate_open);
-    bool is_onset   = (s_sm.onset_cooldown_hops == 0) && (s_sm.env_gate > gate_open) && (rms_spike || hfc_spike || tkeo_spike);
+    // 2. True Pick-Attack Onset Detection (Gallop / Triplet / Alternate-Pick Tuned!)
+    bool rms_spike     = (s_sm.env_fast > prev_slow_rms * onset_ratio) && (s_sm.env_fast > prev_slow_rms + 0.012f);
+    bool hfc_spike     = (hop_hfc > prev_slow_hfc * 2.8f) && (hop_hfc > 0.0045f) && (hop_rms > gate_open);
+    bool tkeo_spike    = opt_tkeo && (hop_tkeo > prev_slow_tkeo * 3.8f) && (hop_tkeo > 0.00012f) && (hop_rms > gate_open);
+    bool valley_repick = s_sm.note_active && (hop_rms > s_sm.valley_rms * 1.35f) &&
+                         ((hop_rms - s_sm.valley_rms) > 0.006f) && (hop_hfc > prev_slow_hfc * 1.9f);
+    bool is_onset      = (s_sm.onset_cooldown_hops == 0) && (s_sm.env_gate > gate_open) &&
+                         (rms_spike || hfc_spike || tkeo_spike || valley_repick);
 
     if (is_onset) {
         *out_just_onset = true;
         s_sm.onset_peak = hop_peak;
+        s_sm.valley_rms = hop_rms;
         s_sm.transient_blank_hops = 1;
-        // Optimization #5: Pitch-adaptive cooldown (16..24 ms) unlocks 45+ notes/sec tremolo/shred!
-        int cd_ms = 45;
+        // Pitch-adaptive cooldown (18..28 ms) -> handles 16th-note gallops & triplets up to 220+ BPM!
+        int cd_ms = 22;
         if (opt_tkeo) {
             float t0_ms = (s_sm.last_active_tau_12k >= MIN_LAG_12K)
                 ? ((float)s_sm.last_active_tau_12k * 1000.0f / (float)GS_DECIM_RATE_HZ) : 8.0f;
-            cd_ms = (int)(1.6f * t0_ms);
-            if (cd_ms < 16) cd_ms = 16;
-            if (cd_ms > 26) cd_ms = 26;
+            cd_ms = (int)(1.8f * t0_ms);
+            if (cd_ms < 18) cd_ms = 18;
+            if (cd_ms > 28) cd_ms = 28;
         }
         s_sm.onset_cooldown_hops = (int)((float)cd_ms / dt_ms);
         s_sm.attack_window_hops  = (int)(25.0f / dt_ms);
         s_sm.med_fill = 0;
         if (s_sm.note_active) {
-            // Upgrade #1: Arm Previous-Note Comb-Notch Canceller for 40 ms so newly plucked
-            // arpeggio strings pop right out even while the previous string is still ringing!
             if (s_sm.last_active_tau_12k >= MIN_LAG_12K && s_sm.last_active_tau_12k <= MAX_LAG_12K) {
                 s_sm.comb_tau_12k   = s_sm.last_active_tau_12k;
-                s_sm.comb_hops_left = 40;
+                s_sm.comb_hops_left = 35;
             }
             emit_voices_off(ch);
             s_sm.note_active = false;
@@ -1082,9 +1100,11 @@ static void process_audio_chunk(const int16_t *pcm48, int n48, float dt_ms)
             pr = estimate_pitch_hybrid(s_decim_hist, ct, true, prior_tau, &scale);
 
             if (s_sm.comb_hops_left > 0 && s_sm.comb_tau_12k >= MIN_LAG_12K) {
-                bool still_old = (!pr.valid) || (pr.clarity < 0.86f) ||
-                                 (abs(pr.best_tau - s_sm.comb_tau_12k) <= 3);
-                if (still_old) {
+                // Only apply comb-notch when clarity is degraded (two different strings clashing!).
+                // On clean single-string alternate picking/gallops, clarity stays high (>0.80) on the
+                // same pitch so we never notch out the note you just re-picked!
+                bool clashing = (!pr.valid) || (pr.clarity < 0.80f);
+                if (clashing) {
                     int ctau = s_sm.comb_tau_12k;
                     for (int i = 0; i < ctau; i++) s_comb_hist[i] = 0.0f;
                     for (int i = ctau; i < DECIM_HIST_LEN; i++) {
