@@ -7,5 +7,6 @@ idf_component_register(
         "dsp_poly_engine.c"
         "midi_fx.c"
         "link_sdio_host.c"
+        "c6_sdio_flasher.c"
     INCLUDE_DIRS "." "../common"
 )

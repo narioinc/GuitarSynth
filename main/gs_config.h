@@ -76,6 +76,7 @@ typedef struct {
     volatile uint8_t         split_high_ch;     // 0..15 (default 1 = Ch 2)
     volatile uint8_t         looper_bars;       // 1, 2, 4, 8
     volatile bool            hw_pedal_en;       // Hardware footswitch enable
+    volatile uint8_t         dsp_opt_flags;     // Extreme DSP optimization bitmask (default 0x3F)
     volatile float           gate_open_rms;     // Note-on energy floor (0..1)
     volatile float           gate_close_rms;    // Note-off hysteresis floor (0..1)
     volatile float           onset_ratio;       // Fast/slow RMS ratio for pick retrigger

@@ -152,6 +152,7 @@ static void handle_rx_frame(const uint8_t *buf, size_t len)
         g_params.split_high_ch    = wp.split_high_ch & 0x0F;
         g_params.looper_bars      = (wp.looper_bars == 1 || wp.looper_bars == 2 || wp.looper_bars == 4 || wp.looper_bars == 8) ? wp.looper_bars : 2;
         g_params.hw_pedal_en      = (wp.hw_pedal_en != 0);
+        g_params.dsp_opt_flags    = wp.dsp_opt_flags & 0x3Fu;
         g_params.gate_open_rms    = wp.gate_open_rms;
         g_params.gate_close_rms   = wp.gate_close_rms;
         g_params.onset_ratio      = wp.onset_ratio;
@@ -330,6 +331,7 @@ static void sdio_host_task(void *arg)
                     .split_high_ch    = g_params.split_high_ch,
                     .looper_bars      = g_params.looper_bars,
                     .hw_pedal_en      = g_params.hw_pedal_en ? 1 : 0,
+                    .dsp_opt_flags    = g_params.dsp_opt_flags,
                     .gate_open_rms    = g_params.gate_open_rms,
                     .gate_close_rms   = g_params.gate_close_rms,
                     .onset_ratio      = g_params.onset_ratio,
