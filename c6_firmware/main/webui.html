@@ -127,14 +127,22 @@
           <option value="0">Ch 1</option><option value="1">Ch 2</option><option value="2">Ch 3</option><option value="3">Ch 4</option>
         </select></div>
     </div>
-    <div class="ctrl"><label>Envelope Expression CC Mapper</label>
-      <select id="pExprCc" onchange="pushParams()">
-        <option value="0">Off</option>
-        <option value="1">CC#1 (Mod Wheel)</option>
-        <option value="11">CC#11 (Expression)</option>
-        <option value="74">CC#74 (Filter Cutoff)</option>
-        <option value="71">CC#71 (Filter Resonance)</option>
-      </select>
+    <div class="row2">
+      <div><label style="font-size:.75rem;color:var(--muted)">Pickup Profile</label>
+        <select id="pPickup" onchange="pushParams()">
+          <option value="0">Passive Humbucker</option>
+          <option value="1">Passive Single-Coil</option>
+          <option value="2" selected>Active Pickup</option>
+          <option value="3">Piezo / Acoustic</option>
+        </select></div>
+      <div><label style="font-size:.75rem;color:var(--muted)">Envelope CC Mapper</label>
+        <select id="pExprCc" onchange="pushParams()">
+          <option value="0">Off</option>
+          <option value="1">CC#1 (Mod Wheel)</option>
+          <option value="11">CC#11 (Expression)</option>
+          <option value="74">CC#74 (Filter Cutoff)</option>
+          <option value="71">CC#71 (Filter Resonance)</option>
+        </select></div>
     </div>
     <div class="tog"><span>Timbre Expression (CC#74 + Aftertouch)</span><input type="checkbox" id="tTimbre" onchange="pushParams()"></div>
     <div class="tog"><span>0.5 ms Overlapped Sub-Hop (2 kHz DSP)</span><input type="checkbox" id="tSubhop" onchange="pushParams()"></div>
@@ -365,6 +373,7 @@ async function poll(){
       document.getElementById('pChan').value=p.input_chan;
       document.getElementById('pBend').value=p.pitch_bend_range;
       document.getElementById('pMidiCh').value=p.midi_channel;
+      document.getElementById('pPickup').value=(p.pickup_type!==undefined)?p.pickup_type:2;
       document.getElementById('pExprCc').value=p.expr_cc_num||0;
       document.getElementById('pTrans').value=p.transpose_semis;
       document.getElementById('pHarm').value=p.harmony_semi;
@@ -424,6 +433,7 @@ async function pushParams(){
     timbre_cc_en: document.getElementById('tTimbre').checked?1:0,
     subhop_en: document.getElementById('tSubhop').checked?1:0,
     hw_pedal_en: document.getElementById('tPedal').checked?1:0,
+    pickup_type: +document.getElementById('pPickup').value,
     chord_mode: +document.getElementById('pChord').value,
     chord_voicing: +document.getElementById('pVoicing').value,
     scale_en: document.getElementById('tScale').checked?1:0,
@@ -497,6 +507,7 @@ function collectParams(){
     timbre_cc_en: document.getElementById('tTimbre').checked?1:0,
     subhop_en: document.getElementById('tSubhop').checked?1:0,
     hw_pedal_en: document.getElementById('tPedal').checked?1:0,
+    pickup_type: +document.getElementById('pPickup').value,
     chord_mode: +document.getElementById('pChord').value,
     chord_voicing: +document.getElementById('pVoicing').value,
     scale_en: document.getElementById('tScale').checked?1:0,

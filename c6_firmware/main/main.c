@@ -401,7 +401,7 @@ static esp_err_t status_get_handler(httpd_req_t *req)
         "\"arp_en\":%u,\"arp_bpm\":%u,\"arp_pattern\":%u,\"arp_octaves\":%u,\"arp_div\":%u,"
         "\"arp_swing\":%u,\"arp_gate_pct\":%u,\"arp_ratchet_en\":%u,\"arp_ext_clk_en\":%u,"
         "\"hum_notch_hz\":%u,\"subhop_en\":%u,\"chord_mode\":%u,\"chord_voicing\":%u,"
-        "\"split_en\":%u,\"split_note\":%u,\"split_high_ch\":%u,\"looper_bars\":%u,\"hw_pedal_en\":%u,"
+        "\"split_en\":%u,\"split_note\":%u,\"split_high_ch\":%u,\"looper_bars\":%u,\"hw_pedal_en\":%u,\"pickup_type\":%u,"
         "\"active_slot\":%u,"
         "\"gate_open_rms\":%.4f,\"gate_close_rms\":%.4f,"
         "\"onset_ratio\":%.2f,\"clarity_thresh\":%.3f},"
@@ -436,6 +436,7 @@ static esp_err_t status_get_handler(httpd_req_t *req)
         (unsigned)s_telem.params.chord_voicing, (unsigned)s_telem.params.split_en,
         (unsigned)s_telem.params.split_note, (unsigned)s_telem.params.split_high_ch,
         (unsigned)s_telem.params.looper_bars, (unsigned)s_telem.params.hw_pedal_en,
+        (unsigned)s_telem.params.pickup_type,
         (unsigned)s_telem.params.active_slot,
         s_telem.params.gate_open_rms, s_telem.params.gate_close_rms,
         s_telem.params.onset_ratio, s_telem.params.clarity_thresh,
@@ -508,6 +509,7 @@ static esp_err_t params_post_handler(httpd_req_t *req)
         if (json_get_num(body, "split_high_ch", &v))    wp.split_high_ch = (uint8_t)v;
         if (json_get_num(body, "looper_bars", &v))      wp.looper_bars = (uint8_t)v;
         if (json_get_num(body, "hw_pedal_en", &v))      wp.hw_pedal_en = (uint8_t)v;
+        if (json_get_num(body, "pickup_type", &v))      wp.pickup_type = (uint8_t)v;
         if (json_get_num(body, "gate_open_rms", &v))    wp.gate_open_rms = (float)v;
         if (json_get_num(body, "gate_close_rms", &v))   wp.gate_close_rms = (float)v;
         if (json_get_num(body, "onset_ratio", &v))      wp.onset_ratio = (float)v;

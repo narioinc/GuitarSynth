@@ -686,21 +686,44 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
         s_sm.smooth_clarity = (s_sm.smooth_clarity < 0.5f) ? cur_cl : (0.85f * s_sm.smooth_clarity + 0.15f * cur_cl);
     }
 
-    // 2. True Pick-Attack Onset Detection (Downstroke + Soft Upstroke + Gallop + Triplet + Palm-Mute!)
-    //    - rms_spike:     Classic energy jump
-    //    - hfc_spike:     >3 kHz pick scrape burst (transient-clamped baseline)
-    //    - tkeo_spike:    3-sample Teager-Kaiser instantaneous energy spike
-    //    - valley_repick: Pick-contact dip -> rebound on an already-vibrating string
-    //    - phase_break:   Sudden periodicity/clarity dip when pick touches string + mild HFC/TKEO (catches light upstrokes!)
-    bool rms_spike     = (s_sm.env_fast > prev_slow_rms * onset_ratio) && (s_sm.env_fast > prev_slow_rms + 0.010f);
-    bool hfc_spike     = (hop_hfc > prev_slow_hfc * 2.4f) && (hop_hfc > 0.0038f) && (hop_rms > gate_open);
-    bool tkeo_spike    = opt_tkeo && (hop_tkeo > prev_slow_tkeo * 3.2f) && (hop_tkeo > 0.00009f) && (hop_rms > gate_open);
-    bool valley_repick = s_sm.note_active && (hop_rms > s_sm.valley_rms * 1.28f) &&
-                         ((hop_rms - s_sm.valley_rms) > 0.005f) && (hop_hfc > prev_slow_hfc * 1.65f);
-    bool mild_pick     = (hop_hfc > prev_slow_hfc * 1.45f && hop_hfc > 0.0025f) ||
-                         (hop_tkeo > prev_slow_tkeo * 2.0f && hop_tkeo > 0.00006f);
-    bool phase_break   = s_sm.note_active && (prev_smooth_cl > 0.80f) &&
-                         ((prev_smooth_cl - cur_cl) > 0.08f) && mild_pick && (hop_rms > gate_open);
+    // 2. Pickup-Profile-Aware Pick-Attack Onset Detection
+    //    0: Passive Humbucker  (warmer highs -> sensitive HFC/TKEO, lighter bass guard)
+    //    1: Passive Single-Coil(bright clicks + hum -> higher HFC/TKEO, stricter bass guard)
+    //    2: Active (EMG/Fluence)(compressed RMS + hot/bright -> sensitive valley/phase-break + strict bass guard)
+    //    3: Piezo / Acoustic   (strong percussive quack -> 2ms blanking + higher HFC threshold)
+    typedef struct {
+        float rms_scale;
+        float hfc_ratio;
+        float hfc_min;
+        float tkeo_ratio;
+        float tkeo_min;
+        float valley_ratio;
+        float valley_min;
+        float phase_drop;
+        float bass_guard;
+        int   blank_hops;
+    } pickup_prof_t;
+
+    static const pickup_prof_t k_pickups[4] = {
+        /* 0: Passive Humbucker   */ { 0.95f, 2.15f, 0.0030f, 2.85f, 0.00007f, 1.26f, 0.0045f, 0.075f, 0.42f, 1 },
+        /* 1: Passive Single-Coil */ { 1.00f, 2.85f, 0.0045f, 3.60f, 0.00010f, 1.32f, 0.0055f, 0.085f, 0.32f, 1 },
+        /* 2: Active Pickup       */ { 0.78f, 1.95f, 0.0028f, 2.50f, 0.00006f, 1.18f, 0.0035f, 0.055f, 0.30f, 1 },
+        /* 3: Piezo / Acoustic    */ { 1.10f, 3.80f, 0.0065f, 4.80f, 0.00018f, 1.40f, 0.0075f, 0.105f, 0.36f, 2 },
+    };
+    const pickup_prof_t *pp = &k_pickups[g_params.pickup_type < 4 ? g_params.pickup_type : 0];
+
+    float eff_onset_ratio = onset_ratio * pp->rms_scale;
+    if (eff_onset_ratio < 1.15f) eff_onset_ratio = 1.15f;
+
+    bool rms_spike     = (s_sm.env_fast > prev_slow_rms * eff_onset_ratio) && (s_sm.env_fast > prev_slow_rms + 0.008f);
+    bool hfc_spike     = (hop_hfc > prev_slow_hfc * pp->hfc_ratio) && (hop_hfc > pp->hfc_min) && (hop_rms > gate_open);
+    bool tkeo_spike    = opt_tkeo && (hop_tkeo > prev_slow_tkeo * pp->tkeo_ratio) && (hop_tkeo > pp->tkeo_min) && (hop_rms > gate_open);
+    bool valley_repick = s_sm.note_active && (hop_rms > s_sm.valley_rms * pp->valley_ratio) &&
+                         ((hop_rms - s_sm.valley_rms) > pp->valley_min) && (hop_hfc > prev_slow_hfc * 1.45f);
+    bool mild_pick     = (hop_hfc > prev_slow_hfc * 1.35f && hop_hfc > pp->hfc_min * 0.65f) ||
+                         (hop_tkeo > prev_slow_tkeo * 1.8f && hop_tkeo > pp->tkeo_min * 0.65f);
+    bool phase_break   = s_sm.note_active && (prev_smooth_cl > 0.78f) &&
+                         ((prev_smooth_cl - cur_cl) > pp->phase_drop) && mild_pick && (hop_rms > gate_open);
     bool is_onset      = (s_sm.onset_cooldown_hops == 0) && (s_sm.env_gate > gate_open) &&
                          (rms_spike || hfc_spike || tkeo_spike || valley_repick || phase_break);
 
@@ -708,7 +731,7 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
         *out_just_onset = true;
         s_sm.onset_peak = hop_peak;
         s_sm.valley_rms = hop_rms;
-        s_sm.transient_blank_hops = 1;
+        s_sm.transient_blank_hops = pp->blank_hops;
         // Tight pitch-adaptive cooldown (15..24 ms) -> captures 16th-note gallops & triplets cleanly up to 240 BPM!
         int cd_ms = 18;
         if (opt_tkeo) {
@@ -770,7 +793,7 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
     //    harmonic Note-On locks above 210 Hz (e.g. E4/E3 on an open Low-E2 pluck!).
     if (!s_sm.note_active) {
         if (s_sm.env_gate < gate_open) return;
-        if (s_sm.low_energy_ratio > 0.38f && pr->freq_hz > 210.0f) {
+        if (s_sm.low_energy_ratio > pp->bass_guard && pr->freq_hz > 210.0f) {
             s_sm.stable_count = 0;
             return;
         }
