@@ -64,7 +64,12 @@
     <div class="tuner">
       <div class="note" id="note">---</div>
       <div class="hz" id="hz">0.0 Hz &nbsp;|&nbsp; +0 cents &nbsp;|&nbsp; Clarity 0.00</div>
+      <div style="position:relative;height:8px;background:#0f172a;border-radius:4px;margin:8px 0 4px;border:1px solid var(--border);overflow:hidden">
+        <div style="position:absolute;left:50%;top:0;bottom:0;width:2px;background:#334155"></div>
+        <div id="centsPin" style="position:absolute;top:0;bottom:0;width:8px;margin-left:-4px;border-radius:4px;background:var(--green);left:50%;transition:left .06s linear"></div>
+      </div>
     </div>
+    <canvas id="roll" width="320" height="54" style="width:100%;height:54px;background:#070a10;border:1px solid var(--border);border-radius:8px;display:block;margin-bottom:8px"></canvas>
     <div style="font-size:.74rem;color:var(--muted);display:flex;justify-content:space-between"><span>Input RMS</span><span id="rmsTxt">0.0000</span></div>
     <div class="bar-wrap"><div class="bar" id="rmsBar"></div></div>
     <div style="font-size:.74rem;color:var(--muted);display:flex;justify-content:space-between"><span>Pick Brightness (Timbre CC#74)</span><span id="brTxt">0</span></div>
@@ -121,6 +126,15 @@
         <select id="pMidiCh" onchange="pushParams()">
           <option value="0">Ch 1</option><option value="1">Ch 2</option><option value="2">Ch 3</option><option value="3">Ch 4</option>
         </select></div>
+    </div>
+    <div class="ctrl"><label>Envelope Expression CC Mapper</label>
+      <select id="pExprCc" onchange="pushParams()">
+        <option value="0">Off</option>
+        <option value="1">CC#1 (Mod Wheel)</option>
+        <option value="11">CC#11 (Expression)</option>
+        <option value="74">CC#74 (Filter Cutoff)</option>
+        <option value="71">CC#71 (Filter Resonance)</option>
+      </select>
     </div>
     <div class="tog"><span>Timbre Expression (CC#74 + Aftertouch)</span><input type="checkbox" id="tTimbre" onchange="pushParams()"></div>
     <div class="tog"><span>0.5 ms Overlapped Sub-Hop (2 kHz DSP)</span><input type="checkbox" id="tSubhop" onchange="pushParams()"></div>
@@ -245,7 +259,12 @@
     <div class="ctrl"><label>Clarity Threshold <span id="vCl">0.78</span></label><input type="range" id="pCl" min="0.65" max="0.95" step="0.01" oninput="uiVal('vCl',this.value)" onchange="pushParams()"></div>
     <div style="font-size:.76rem;color:var(--muted);margin:8px 0 4px">8-Slot Preset Bank (Click to Load, Save Active Slot):</div>
     <div class="slots" id="slotBtns"></div>
-    <button class="good" style="width:100%" onclick="slotOp(1, activeSlot)">Save Current Rig to Active Slot</button>
+    <button class="good" style="width:100%;margin-bottom:8px" onclick="slotOp(1, activeSlot)">Save Current Rig to Active Slot</button>
+    <div class="row2" style="margin-bottom:0">
+      <button onclick="exportPreset()">Export Rig (.json)</button>
+      <button onclick="document.getElementById('impFile').click()">Import Rig (.json)</button>
+      <input type="file" id="impFile" accept=".json" style="display:none" onchange="importPreset(this)">
+    </div>
   </div>
 
   <div class="card">
@@ -321,6 +340,11 @@ async function poll(){
     }
     document.getElementById('rmsTxt').textContent=d.rms.toFixed(4);
     document.getElementById('rmsBar').style.width=Math.min(100,Math.sqrt(d.rms)*140)+'%';
+    const cp=Math.max(2,Math.min(98,50+(d.cents_offset||0)));
+    const pin=document.getElementById('centsPin');
+    pin.style.left=cp+'%';
+    pin.style.background=Math.abs(d.cents_offset||0)<8?'var(--green)':(Math.abs(d.cents_offset||0)<22?'var(--accent)':'var(--amber)');
+    drawRoll(d.active_note, d.poly_notes, d.rms);
     document.getElementById('brTxt').textContent=d.timbre_brightness;
     document.getElementById('brBar').style.width=(d.timbre_brightness/1.27)+'%';
     document.getElementById('dspUs').textContent=`${d.dsp_us_last} (${d.dsp_us_max})`;
@@ -341,6 +365,7 @@ async function poll(){
       document.getElementById('pChan').value=p.input_chan;
       document.getElementById('pBend').value=p.pitch_bend_range;
       document.getElementById('pMidiCh').value=p.midi_channel;
+      document.getElementById('pExprCc').value=p.expr_cc_num||0;
       document.getElementById('pTrans').value=p.transpose_semis;
       document.getElementById('pHarm').value=p.harmony_semi;
       document.getElementById('pVel').value=p.vel_curve;
@@ -392,7 +417,7 @@ async function pushParams(){
     input_chan: +document.getElementById('pChan').value,
     midi_channel: +document.getElementById('pMidiCh').value,
     pitch_bend_range: +document.getElementById('pBend').value,
-    expr_cc_num: 0,
+    expr_cc_num: +document.getElementById('pExprCc').value,
     transpose_semis: +document.getElementById('pTrans').value,
     harmony_semi: +document.getElementById('pHarm').value,
     vel_curve: +document.getElementById('pVel').value,
@@ -424,6 +449,78 @@ async function pushParams(){
     clarity_thresh: +document.getElementById('pCl').value,
   };
   await fetch('/api/params',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+}
+function drawRoll(note, poly, rms){
+  const c=document.getElementById('roll');
+  if(!c) return;
+  const ctx=c.getContext('2d');
+  ctx.drawImage(c, -2, 0);
+  ctx.fillStyle='#070a10';
+  ctx.fillRect(c.width-2, 0, 2, c.height);
+  const notes=(poly && poly.length>0)?poly:(note>=0?[note]:[]);
+  for(const n of notes){
+    const y=c.height-4-((Math.max(36,Math.min(88,n))-36)/52)*(c.height-8);
+    ctx.fillStyle=rms>0.03?'#38bdf8':'#22c55e';
+    ctx.fillRect(c.width-3, y-2, 3, 4);
+  }
+}
+function exportPreset(){
+  const a=document.createElement('a');
+  const data=collectParams();
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+  a.download='guitarsynth-slot'+(activeSlot+1)+'.json';
+  a.click();
+}
+async function importPreset(inp){
+  const f=inp.files[0]; if(!f) return;
+  try{
+    const obj=JSON.parse(await f.text());
+    await fetch('/api/params',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)});
+    synced=false;
+    alert('Rig imported! Click "Save Current Rig" to persist to this slot.');
+  }catch(e){ alert('Invalid JSON preset file'); }
+  inp.value='';
+}
+function collectParams(){
+  let m=1;
+  if(document.getElementById('btnExpr').className==='active') m=0;
+  else if(document.getElementById('btnPoly').className==='active') m=2;
+  return {
+    mode: m,
+    input_chan: +document.getElementById('pChan').value,
+    midi_channel: +document.getElementById('pMidiCh').value,
+    pitch_bend_range: +document.getElementById('pBend').value,
+    expr_cc_num: +document.getElementById('pExprCc').value,
+    transpose_semis: +document.getElementById('pTrans').value,
+    harmony_semi: +document.getElementById('pHarm').value,
+    vel_curve: +document.getElementById('pVel').value,
+    timbre_cc_en: document.getElementById('tTimbre').checked?1:0,
+    subhop_en: document.getElementById('tSubhop').checked?1:0,
+    hw_pedal_en: document.getElementById('tPedal').checked?1:0,
+    chord_mode: +document.getElementById('pChord').value,
+    chord_voicing: +document.getElementById('pVoicing').value,
+    scale_en: document.getElementById('tScale').checked?1:0,
+    scale_root: +document.getElementById('pRoot').value,
+    scale_type: +document.getElementById('pScale').value,
+    split_en: document.getElementById('tSplit').checked?1:0,
+    split_note: +document.getElementById('pSplitNote').value,
+    split_high_ch: +document.getElementById('pSplitCh').value,
+    arp_en: document.getElementById('tArp').checked?1:0,
+    arp_bpm: +document.getElementById('pBpm').value,
+    arp_pattern: +document.getElementById('pArpPat').value,
+    arp_div: +document.getElementById('pArpDiv').value,
+    arp_octaves: +document.getElementById('pArpOct').value,
+    arp_swing: +document.getElementById('pSwing').value,
+    arp_gate_pct: +document.getElementById('pGate').value,
+    arp_ratchet_en: document.getElementById('tRatchet').checked?1:0,
+    arp_ext_clk_en: document.getElementById('tExtClk').checked?1:0,
+    looper_bars: +document.getElementById('pLoopBars').value,
+    hum_notch_hz: +document.getElementById('pNotch').value,
+    gate_open_rms: +document.getElementById('pGo').value,
+    gate_close_rms: +document.getElementById('pGc').value,
+    onset_ratio: +document.getElementById('pOn').value,
+    clarity_thresh: +document.getElementById('pCl').value,
+  };
 }
 async function saveWifi(){
   const ssid=document.getElementById('wSsid').value, pass=document.getElementById('wPass').value;

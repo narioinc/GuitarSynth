@@ -840,10 +840,14 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
             if (nearest == s_sm.candidate_note && ++s_sm.stable_count >= req_confirm) {
                 int8_t old_p = s_sm.sent_primary_note;
                 int8_t old_h = s_sm.sent_harmony_note;
+                bool is_legato = (s_sm.attack_window_hops == 0) && (hop_tkeo < prev_slow_tkeo * 2.5f);
+                uint8_t new_vel = is_legato ? g_telem.last_velocity : rms_to_velocity(hop_peak);
                 s_sm.base_midi_note      = nearest;
                 s_sm.last_active_tau_12k = pr->best_tau;
                 s_sm.stable_count        = 0;
-                emit_voices_on(ch, nearest, rms_to_velocity(hop_peak));
+                // True Legato Overlap: on hammer-on/pull-off/slide, send Note On BEFORE Note Off
+                // so mono synths glide smoothly via portamento without re-firing envelopes!
+                emit_voices_on(ch, nearest, new_vel);
                 if (old_p >= 0 && old_p != s_sm.sent_primary_note) gs_fx_note_off(ch, (uint8_t)old_p);
                 if (old_h >= 0 && old_h != s_sm.sent_harmony_note) gs_fx_note_off(ch, (uint8_t)old_h);
                 g_telem.active_note = s_sm.sent_primary_note;
@@ -856,9 +860,10 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
         }
     }
 
-    // 5. Optional Continuous Envelope Expression CC
-    if (expr_cc > 0 && (s_sm.pb_rate_div == 0)) {
-        int val = (int)(sqrtf(hop_rms) * 160.0f);
+    // 5. Optional Continuous Envelope Expression CC (Custom CC Mapper: Mod, Expr, Cutoff, Res)
+    if (expr_cc > 0 && (++s_sm.pb_rate_div >= 4)) {
+        s_sm.pb_rate_div = 0;
+        int val = (int)(sqrtf(hop_rms) * 165.0f);
         if (val > 127) val = 127;
         if (abs(val - (int)s_sm.last_cc_sent) >= 2) {
             gs_midi_cc(ch, expr_cc, (uint8_t)val);
@@ -1064,13 +1069,13 @@ static void process_audio_chunk(const int16_t *pcm48, int n48, float dt_ms)
         dsp_poly_process_block_12k(decim12_new, n12, hop_rms, ch);
     } else {
         g_telem.poly_count = 0;
-        // Optimization #4: Keep 48-note resonator bank updated in background (~4 us) as Stiff-String Sieve prior!
-        dsp_poly_update_resonators_12k(decim12_new, n12);
         pitch_result_t pr = {0};
         uint8_t scale = 0;
         float gate_level = (hop_rms > s_sm.env_gate) ? hop_rms : s_sm.env_gate;
 
         if (gate_level >= g_params.gate_close_rms) {
+            // Only update background Stiff-String Sieve resonators when signal is above gate (~14 us idle!)
+            dsp_poly_update_resonators_12k(decim12_new, n12);
             float ct = (s_sm.attack_window_hops > 0) ? (g_params.clarity_thresh - 0.08f) : g_params.clarity_thresh;
             int prior_tau = (s_sm.note_active && s_sm.attack_window_hops == 0 && s_sm.comb_hops_left == 0)
                             ? s_sm.last_active_tau_12k : -1;
