@@ -98,7 +98,14 @@ const sidebars: SidebarsConfig = {
         'features/presets/looper-and-footswitch',
       ],
     },
-    'roadmap',
+    {
+      type: 'category',
+      label: 'Engine Architecture & R&D',
+      items: [
+        'architecture/extreme-optimizations',
+        'roadmap',
+      ],
+    },
   ],
 };
 

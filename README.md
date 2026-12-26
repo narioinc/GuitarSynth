@@ -15,6 +15,7 @@ An ultra-low-latency (`< 4 ms`) hardware **Guitar-to-MIDI** synthesizer controll
 > - [Synth Apps & DAW Setup (Surge XT, Vital, Dexed, Ableton, Reaper)](https://narioinc.github.io/GuitarSynth/synth-apps/surge-xt)
 > - [Web App Control Panel (`http://guitarsynth.local`)](https://narioinc.github.io/GuitarSynth/web-app/overview)
 > - [Feature Reference (Pitch/Poly, One-Note Chords, 12-Pattern Arp, Split, Looper, Presets)](https://narioinc.github.io/GuitarSynth/features/pitch-detection/expressive-mode)
+> - [Extreme DSP & Silicon Optimizations (Next-Gen Engine Architecture)](https://narioinc.github.io/GuitarSynth/architecture/extreme-optimizations)
 
 ![GuitarSynth Web Control Panel](docs/static/img/screenshots/dashboard-full.png)
 
