@@ -22,6 +22,19 @@ Instead of guessing threshold numbers:
 
 ---
 
+## Pickup Profile Selector
+
+Different guitar pickups have dramatically different attack transients, compression, and noise floors. Select your **Pickup Profile** in the Tracking Engine card so the onset detector, HFC/TKEO baselines, and velocity curve automatically match your guitar:
+
+| Pickup Profile | Best For | Engine Adaptation |
+|---|---|---|
+| **Active Pickup (EMG / Fishman)** *(default)* | EMG 81/60, Fishman Fluence, active humbuckers | Tuned for compressed sustain, bright high-frequency pick attack, and low noise floor—ideal for tight alternate picking, gallops, and triplets without false double-triggers. |
+| **Passive Humbucker** | PAF, high-output passive bridge/neck humbuckers | Balanced transient sensitivity and midrange warmth with smooth sustain tracking. |
+| **Passive Single-Coil** | Strat / Tele / P-90 pickups | Slightly higher noise-floor rejection and crisp transient weighting (pair with the 50/60 Hz Hum Notch). |
+| **Piezo / Acoustic** | Acoustic-electric / piezo bridge guitars | Wide dynamic range and fast woody transient handling. |
+
+---
+
 ## Manual Fine-Tuning Sliders
 
 | Slider | Default | What It Controls |

@@ -22,8 +22,46 @@ extern void gs_trigger_test_arpeggio(void);
 static essl_handle_t     s_essl = NULL;
 static sdmmc_card_t      s_card;
 static SemaphoreHandle_t s_mux = NULL;
+static TaskHandle_t      s_sdio_task = NULL;
 static atomic_bool       s_ready = false;
 static bool              s_slot_inited = false;
+
+// Lock-free SPSC ring for forwarding Core-0 MIDI packets -> C6 (BLE-MIDI & RTP-MIDI)
+static bool send_sdio_frame(gs_msg_type_t type, const void *payload, uint16_t len);
+#define GS_SDIO_MIDI_RING_MASK 63
+static uint8_t     s_midi_ring[64][4];
+static atomic_uint s_midi_head = 0;
+static atomic_uint s_midi_tail = 0;
+
+void gs_sdio_enqueue_midi(const uint8_t pkt4[4])
+{
+    if (!atomic_load_explicit(&s_ready, memory_order_acquire)) return;
+    unsigned h = atomic_load_explicit(&s_midi_head, memory_order_relaxed);
+    unsigned t = atomic_load_explicit(&s_midi_tail, memory_order_acquire);
+    if (((h - t) & GS_SDIO_MIDI_RING_MASK) >= GS_SDIO_MIDI_RING_MASK) return;
+    memcpy(s_midi_ring[h & GS_SDIO_MIDI_RING_MASK], pkt4, 4);
+    atomic_store_explicit(&s_midi_head, h + 1, memory_order_release);
+    if (s_sdio_task) {
+        xTaskNotifyGive(s_sdio_task);
+    }
+}
+
+static void flush_midi_batch_to_c6(void)
+{
+    uint8_t batch[32 * 4];
+    unsigned count = 0;
+    unsigned t = atomic_load_explicit(&s_midi_tail, memory_order_relaxed);
+    unsigned h = atomic_load_explicit(&s_midi_head, memory_order_acquire);
+    while (t != h && count < 32) {
+        memcpy(&batch[count * 4], s_midi_ring[t & GS_SDIO_MIDI_RING_MASK], 4);
+        t++;
+        count++;
+    }
+    if (count > 0) {
+        atomic_store_explicit(&s_midi_tail, t, memory_order_release);
+        send_sdio_frame(GS_MSG_MIDI_BATCH, batch, (uint16_t)(count * 4));
+    }
+}
 
 static void reset_c6_coprocessor(void)
 {
@@ -254,8 +292,10 @@ static void handle_rx_frame(const uint8_t *buf, size_t len)
 static void sdio_host_task(void *arg)
 {
     (void)arg;
+    s_sdio_task = xTaskGetCurrentTaskHandle();
     static DMA_ATTR __attribute__((aligned(64))) uint8_t rx_buf[GS_SDIO_BUF_SIZE];
-    int tx_div = 0;
+    TickType_t last_telem_tick = xTaskGetTickCount();
+    TickType_t last_rx_tick    = last_telem_tick;
 
     reset_c6_coprocessor();
 
@@ -276,25 +316,32 @@ static void sdio_host_task(void *arg)
             continue;
         }
 
-        // 1. Poll incoming commands/params from C6 Web UI
-        size_t rx_len = 0;
-        esp_err_t err = ESP_ERR_TIMEOUT;
-        if (xSemaphoreTake(s_mux, pdMS_TO_TICKS(20)) == pdTRUE) {
-            err = essl_get_packet(s_essl, rx_buf, sizeof(rx_buf), &rx_len, 10);
-            xSemaphoreGive(s_mux);
-        }
-        if (err == ESP_OK && rx_len > 0) {
-            handle_rx_frame(rx_buf, rx_len);
-        } else if (err != ESP_ERR_TIMEOUT && err != ESP_ERR_NOT_FOUND) {
-            ESP_LOGW(TAG, "SDIO link lost (%s) — reconnecting...", esp_err_to_name(err));
-            atomic_store_explicit(&s_ready, false, memory_order_release);
-            vTaskDelay(pdMS_TO_TICKS(300));
-            continue;
+        // 0. Immediately forward any queued MIDI events to C6 for BLE-MIDI / RTP-MIDI
+        flush_midi_batch_to_c6();
+
+        // 1. Poll incoming commands/params from C6 Web UI (every ~10 ms)
+        TickType_t now_tick = xTaskGetTickCount();
+        if ((now_tick - last_rx_tick) >= pdMS_TO_TICKS(10)) {
+            last_rx_tick = now_tick;
+            size_t rx_len = 0;
+            esp_err_t err = ESP_ERR_TIMEOUT;
+            if (xSemaphoreTake(s_mux, pdMS_TO_TICKS(10)) == pdTRUE) {
+                err = essl_get_packet(s_essl, rx_buf, sizeof(rx_buf), &rx_len, 2);
+                xSemaphoreGive(s_mux);
+            }
+            if (err == ESP_OK && rx_len > 0) {
+                handle_rx_frame(rx_buf, rx_len);
+            } else if (err != ESP_ERR_TIMEOUT && err != ESP_ERR_NOT_FOUND) {
+                ESP_LOGW(TAG, "SDIO link lost (%s) — reconnecting...", esp_err_to_name(err));
+                atomic_store_explicit(&s_ready, false, memory_order_release);
+                vTaskDelay(pdMS_TO_TICKS(300));
+                continue;
+            }
         }
 
         // 2. Push live telemetry snapshot every ~50 ms (20 Hz)
-        if (++tx_div >= 5) {
-            tx_div = 0;
+        if ((now_tick - last_telem_tick) >= pdMS_TO_TICKS(50)) {
+            last_telem_tick = now_tick;
             gs_wire_telem_t t = {
                 .rms             = g_telem.rms,
                 .peak            = g_telem.peak,
@@ -372,7 +419,8 @@ static void sdio_host_task(void *arg)
             send_sdio_frame(GS_MSG_TELEMETRY, &t, sizeof(t));
         }
 
-        vTaskDelay(pdMS_TO_TICKS(10));
+        // Wake immediately on MIDI event or poll every 10 ms
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(10));
     }
 }
 

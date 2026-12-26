@@ -21,6 +21,8 @@
 #include "lwip/sockets.h"
 
 #include "gs_link_proto.h"
+#include "rtp_midi.h"
+#include "ble_midi.h"
 
 extern const char webui_html_start[] asm("_binary_webui_html_start");
 extern const char webui_html_end[]   asm("_binary_webui_html_end");
@@ -132,6 +134,10 @@ static void sdio_slave_rx_task(void *arg)
                     s_last_sdio_rx_us = esp_timer_get_time();
                     if (hdr->type == GS_MSG_TELEMETRY && hdr->len == sizeof(gs_wire_telem_t)) {
                         memcpy(&s_telem, pl, sizeof(gs_wire_telem_t));
+                    } else if (hdr->type == GS_MSG_MIDI_BATCH && hdr->len >= 4) {
+                        size_t cnt = hdr->len / 4;
+                        rtp_midi_send_batch(pl, cnt);
+                        ble_midi_send_batch(pl, cnt);
                     } else if (hdr->type == GS_MSG_LOG && hdr->len > 0) {
                         char tmp[256];
                         size_t n = hdr->len < sizeof(tmp) - 1 ? hdr->len : sizeof(tmp) - 1;
@@ -240,9 +246,10 @@ static void start_mdns(void)
 {
     ESP_ERROR_CHECK(mdns_init());
     ESP_ERROR_CHECK(mdns_hostname_set(MDNS_HOSTNAME));
-    ESP_ERROR_CHECK(mdns_instance_name_set("GuitarSynth ESP32-P4"));
+    ESP_ERROR_CHECK(mdns_instance_name_set("GuitarSynth"));
     mdns_service_add("GuitarSynth Web UI", "_http", "_tcp", 80, NULL, 0);
-    ESP_LOGI(TAG, "mDNS active: http://%s.local", MDNS_HOSTNAME);
+    mdns_service_add("GuitarSynth", "_apple-midi", "_udp", 5004, NULL, 0);
+    ESP_LOGI(TAG, "mDNS active: http://%s.local (+ _apple-midi._udp:5004)", MDNS_HOSTNAME);
 }
 
 static void init_wifi(void)
@@ -398,6 +405,7 @@ static esp_err_t status_get_handler(httpd_req_t *req)
     int n = snprintf(resp, sizeof(resp),
         "{\"sdio_ok\":%s,\"wifi_mode\":\"%s\",\"ip\":\"%s\","
         "\"nux_streaming\":%s,\"midi_mounted\":%s,\"sustain_hold\":%s,\"calib_busy\":%s,"
+        "\"ble_midi_en\":%u,\"rtp_midi_en\":%u,\"ble_peers\":%d,\"rtp_peers\":%d,"
         "\"rms\":%.5f,\"peak\":%.5f,\"detected_hz\":%.2f,\"clarity\":%.3f,\"cents_offset\":%.1f,"
         "\"active_note\":%d,\"active_scale\":%u,\"timbre_brightness\":%u,\"poly_notes\":%s,"
         "\"looper_state\":%u,\"ext_clk_bpm\":%u,\"looper_events\":%u,\"seq_cur_step\":%u,"
@@ -422,6 +430,10 @@ static esp_err_t status_get_handler(httpd_req_t *req)
         (s_telem.flags & 0x02) ? "true" : "false",
         (s_telem.flags & 0x04) ? "true" : "false",
         (s_telem.flags & 0x08) ? "true" : "false",
+        ble_midi_is_enabled() ? 1U : 0U,
+        rtp_midi_is_enabled() ? 1U : 0U,
+        ble_midi_peer_count(),
+        rtp_midi_peer_count(),
         s_telem.rms, s_telem.peak, s_telem.detected_hz, s_telem.clarity, s_telem.cents_offset,
         (int)s_telem.active_note, (unsigned)s_telem.active_scale,
         (unsigned)s_telem.timbre_brightness, poly_arr,
@@ -558,6 +570,33 @@ static esp_err_t params_post_handler(httpd_req_t *req)
     return httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
 }
 
+static esp_err_t wireless_post_handler(httpd_req_t *req)
+{
+    char body[160] = {0};
+    int len = req->content_len < (int)sizeof(body) - 1 ? req->content_len : (int)sizeof(body) - 1;
+    if (httpd_req_recv(req, body, len) > 0) {
+        double v;
+        nvs_handle_t nvs;
+        bool has_nvs = (nvs_open("wmidi_cfg", NVS_READWRITE, &nvs) == ESP_OK);
+        if (json_get_num(body, "ble_midi_en", &v)) {
+            bool en = (v != 0);
+            ble_midi_set_enabled(en);
+            if (has_nvs) nvs_set_u8(nvs, "ble_en", en ? 1 : 0);
+        }
+        if (json_get_num(body, "rtp_midi_en", &v)) {
+            bool en = (v != 0);
+            rtp_midi_set_enabled(en);
+            if (has_nvs) nvs_set_u8(nvs, "rtp_en", en ? 1 : 0);
+        }
+        if (has_nvs) {
+            nvs_commit(nvs);
+            nvs_close(nvs);
+        }
+    }
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
+}
+
 static esp_err_t wifi_post_handler(httpd_req_t *req)
 {
     char body[256] = {0};
@@ -638,24 +677,26 @@ static esp_err_t captive_redirect_handler(httpd_req_t *req, httpd_err_code_t err
 static void start_http_server(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 10;
+    cfg.max_uri_handlers = 12;
     cfg.stack_size = 6144;
     httpd_handle_t srv = NULL;
     ESP_ERROR_CHECK(httpd_start(&srv, &cfg));
 
-    static const httpd_uri_t u_idx  = { .uri = "/",           .method = HTTP_GET,  .handler = index_get_handler };
-    static const httpd_uri_t u_stat = { .uri = "/api/status", .method = HTTP_GET,  .handler = status_get_handler };
-    static const httpd_uri_t u_cmd  = { .uri = "/api/cmd",    .method = HTTP_POST, .handler = cmd_post_handler };
-    static const httpd_uri_t u_slot = { .uri = "/api/slot",   .method = HTTP_POST, .handler = slot_post_handler };
-    static const httpd_uri_t u_prm  = { .uri = "/api/params", .method = HTTP_POST, .handler = params_post_handler };
-    static const httpd_uri_t u_wifi = { .uri = "/api/wifi",   .method = HTTP_POST, .handler = wifi_post_handler };
-    static const httpd_uri_t u_ota  = { .uri = "/api/ota/c6", .method = HTTP_POST, .handler = ota_c6_post_handler };
+    static const httpd_uri_t u_idx  = { .uri = "/",             .method = HTTP_GET,  .handler = index_get_handler };
+    static const httpd_uri_t u_stat = { .uri = "/api/status",   .method = HTTP_GET,  .handler = status_get_handler };
+    static const httpd_uri_t u_cmd  = { .uri = "/api/cmd",      .method = HTTP_POST, .handler = cmd_post_handler };
+    static const httpd_uri_t u_slot = { .uri = "/api/slot",     .method = HTTP_POST, .handler = slot_post_handler };
+    static const httpd_uri_t u_prm  = { .uri = "/api/params",   .method = HTTP_POST, .handler = params_post_handler };
+    static const httpd_uri_t u_wles = { .uri = "/api/wireless", .method = HTTP_POST, .handler = wireless_post_handler };
+    static const httpd_uri_t u_wifi = { .uri = "/api/wifi",     .method = HTTP_POST, .handler = wifi_post_handler };
+    static const httpd_uri_t u_ota  = { .uri = "/api/ota/c6",   .method = HTTP_POST, .handler = ota_c6_post_handler };
 
     httpd_register_uri_handler(srv, &u_idx);
     httpd_register_uri_handler(srv, &u_stat);
     httpd_register_uri_handler(srv, &u_cmd);
     httpd_register_uri_handler(srv, &u_slot);
     httpd_register_uri_handler(srv, &u_prm);
+    httpd_register_uri_handler(srv, &u_wles);
     httpd_register_uri_handler(srv, &u_wifi);
     httpd_register_uri_handler(srv, &u_ota);
     httpd_register_err_handler(srv, HTTPD_404_NOT_FOUND, captive_redirect_handler);
@@ -672,8 +713,18 @@ void app_main(void)
     // Mark newly OTA-booted image valid so rollback doesn't revert it
     esp_ota_mark_app_valid_cancel_rollback();
 
+    uint8_t ble_en = 1, rtp_en = 1;
+    nvs_handle_t wnvs;
+    if (nvs_open("wmidi_cfg", NVS_READONLY, &wnvs) == ESP_OK) {
+        nvs_get_u8(wnvs, "ble_en", &ble_en);
+        nvs_get_u8(wnvs, "rtp_en", &rtp_en);
+        nvs_close(wnvs);
+    }
+
     init_sdio_slave();
     init_wifi();
+    rtp_midi_init(rtp_en != 0);
+    ble_midi_init(ble_en != 0);
     start_http_server();
-    ESP_LOGI(TAG, "GuitarSynth C6 Web UI & SDIO Control Plane ready!");
+    ESP_LOGI(TAG, "GuitarSynth Wireless MIDI (BLE + RTP-MIDI) & Web UI ready!");
 }

@@ -63,6 +63,7 @@ const sidebars: SidebarsConfig = {
       items: [
         'features/arpeggiator/arp-engine',
         'features/arpeggiator/arp-with-chords-and-hold',
+        'features/arpeggiator/step-sequencer',
       ],
     },
     {
@@ -78,6 +79,7 @@ const sidebars: SidebarsConfig = {
       type: 'category',
       label: 'Feature: Expression & Dynamics',
       items: [
+        'features/expression/mpe-and-legato',
         'features/expression/timbre-expression',
         'features/expression/velocity-and-sustain',
       ],
@@ -96,6 +98,7 @@ const sidebars: SidebarsConfig = {
       items: [
         'features/presets/preset-bank',
         'features/presets/looper-and-footswitch',
+        'features/presets/wireless-midi',
       ],
     },
     {

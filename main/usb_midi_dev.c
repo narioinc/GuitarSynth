@@ -1,6 +1,7 @@
 #include "usb_midi_dev.h"
 #include "gs_config.h"
 #include "midi_fx.h"
+#include "link_sdio_host.h"
 
 #include "esp_log.h"
 #include "tinyusb.h"
@@ -62,8 +63,10 @@ static void midi_io_task(void *arg)
         while (gs_midi_q_pop(&g_midi_q, &pkt)) {
             if (mounted) {
                 tud_midi_packet_write(pkt.bytes);
-                g_telem.midi_tx_count++;
             }
+            // Mirror MIDI packet over SDIO to C6 for wireless BLE-MIDI & RTP-MIDI
+            gs_sdio_enqueue_midi(pkt.bytes);
+            g_telem.midi_tx_count++;
         }
 
         // 2. Drain RX packets (MIDI Program Change preset switching + External MIDI Clock!)

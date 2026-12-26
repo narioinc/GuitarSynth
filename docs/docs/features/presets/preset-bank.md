@@ -16,18 +16,21 @@ Save up to **8 complete GuitarSynth rigs** directly into the ESP32-P4's non-vola
 Every slot (`Slot 1` – `Slot 8`) stores your complete configuration:
 - Tracking Mode (`Expressive` / `Chromatic` / `Poly Chords`) & `0.5 ms Sub-Hop`
 - `One-Note Chord Generator` mode, `Scale Quantizer` (ON/OFF, Root, Scale Type)
-- `Arpeggiator` (ON/OFF, BPM, Pattern, Rate, Octaves)
+- `Arpeggiator` (ON/OFF, BPM, Pattern, Rate, Octaves, Swing, Gate, Ratchet, External MIDI Clock)
+- `16-Step Sequencer` (ON/OFF, per-step Gate, Accent, and Semitone Offsets)
+- `MPE Mode`, `Pickup Profile`, `Envelope Expression CC`, `3-Track Looper` settings
 - `Octave Transpose`, `Harmony 2nd Voice`, `Velocity Curve`, `Pitch Bend Range`, `MIDI Channel`
 - `Timbre Expression (CC#74 + Aftertouch)`, `50/60 Hz Hum Notch`
 - `Gate Open RMS`, `Gate Close RMS`, `Onset Ratio`, and `Clarity Threshold`
 
 ---
 
-## Saving & Loading in the Web App
+## Saving, Loading & Rig JSON Export / Import
 
 1. In `http://guitarsynth.local`, scroll to **Gate, Hum Notch & 8-Slot Presets**.
 2. Click any **`Slot 1` – `Slot 8`** button to immediately load that preset.
-3. Tweak any parameters you like, then click **`Save Current Rig to Active Slot (NVS)`** to persist your changes.
+3. Tweak any parameters you like, then click **`Save Current Rig to Active Slot`** to persist your changes.
+4. Use **`Export Rig (.json)`** to download your current rig as a portable JSON file for backup or sharing, and **`Import Rig (.json)`** to load any saved rig directly into the hardware.
 
 ---
 

@@ -27,6 +27,7 @@ typedef enum {
     GS_MSG_CMD        = 0x03, // C6 -> P4: one-shot commands
     GS_MSG_LOG        = 0x04, // P4 -> C6: text log line
     GS_MSG_SLOT_OP    = 0x05, // C6 -> P4: {op: 0=load, 1=save, slot: 0..7}
+    GS_MSG_MIDI_BATCH = 0x06, // P4 -> C6: N * 4-byte USB-MIDI packets for BLE/RTP-MIDI
 } gs_msg_type_t;
 
 typedef enum {

@@ -301,7 +301,11 @@
   </div>
 
   <div class="card">
-    <h2>Live Logs &amp; System</h2>
+    <h2>Wireless MIDI, Logs &amp; System</h2>
+    <div style="display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+      <label class="tog" style="flex:1;margin:0;min-width:140px"><span>BLE-MIDI <small id="blePeer" style="color:var(--muted)">(0)</small></span><input type="checkbox" id="tBle" onchange="pushWireless()"></label>
+      <label class="tog" style="flex:1;margin:0;min-width:140px"><span>Wi-Fi RTP-MIDI <small id="rtpPeer" style="color:var(--muted)">(0)</small></span><input type="checkbox" id="tRtp" onchange="pushWireless()"></label>
+    </div>
     <pre id="logs">Waiting for telemetry...</pre>
     <hr style="border:none;border-top:1px solid var(--border);margin:10px 0">
     <div class="row2">
@@ -471,7 +475,11 @@ async function poll(){
       document.getElementById('pGc').value=p.gate_close_rms.toFixed(4); uiVal('vGc',p.gate_close_rms.toFixed(4));
       document.getElementById('pOn').value=p.onset_ratio.toFixed(1); uiVal('vOn',p.onset_ratio.toFixed(1));
       document.getElementById('pCl').value=p.clarity_thresh.toFixed(2); uiVal('vCl',p.clarity_thresh.toFixed(2));
+      document.getElementById('tBle').checked=!!d.ble_midi_en;
+      document.getElementById('tRtp').checked=!!d.rtp_midi_en;
     }
+    if(d.ble_peers!==undefined) document.getElementById('blePeer').textContent='('+d.ble_peers+' peer'+(d.ble_peers===1?'':'s')+')';
+    if(d.rtp_peers!==undefined) document.getElementById('rtpPeer').textContent='('+d.rtp_peers+' peer'+(d.rtp_peers===1?'':'s')+')';
     if(d.logs) document.getElementById('logs').textContent=d.logs;
   }catch(e){}
 }
@@ -613,6 +621,13 @@ function collectParams(){
     onset_ratio: +document.getElementById('pOn').value,
     clarity_thresh: +document.getElementById('pCl').value,
   };
+}
+async function pushWireless(){
+  const body={
+    ble_midi_en: document.getElementById('tBle').checked?1:0,
+    rtp_midi_en: document.getElementById('tRtp').checked?1:0,
+  };
+  await fetch('/api/wireless',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
 }
 async function saveWifi(){
   const ssid=document.getElementById('wSsid').value, pass=document.getElementById('wPass').value;
