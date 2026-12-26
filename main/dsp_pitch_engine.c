@@ -705,25 +705,25 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
     } pickup_prof_t;
 
     static const pickup_prof_t k_pickups[4] = {
-        /* 0: Passive Humbucker   */ { 0.95f, 2.15f, 0.0030f, 2.85f, 0.00007f, 1.26f, 0.0045f, 0.075f, 0.42f, 1 },
-        /* 1: Passive Single-Coil */ { 1.00f, 2.85f, 0.0045f, 3.60f, 0.00010f, 1.32f, 0.0055f, 0.085f, 0.32f, 1 },
-        /* 2: Active Pickup       */ { 0.78f, 1.95f, 0.0028f, 2.50f, 0.00006f, 1.18f, 0.0035f, 0.055f, 0.30f, 1 },
-        /* 3: Piezo / Acoustic    */ { 1.10f, 3.80f, 0.0065f, 4.80f, 0.00018f, 1.40f, 0.0075f, 0.105f, 0.36f, 2 },
+        /* 0: Passive Humbucker   */ { 1.00f, 3.40f, 0.0065f, 4.80f, 0.00018f, 1.42f, 0.010f, 0.15f, 0.42f, 1 },
+        /* 1: Passive Single-Coil */ { 1.05f, 4.00f, 0.0080f, 5.50f, 0.00022f, 1.48f, 0.012f, 0.16f, 0.32f, 1 },
+        /* 2: Active Pickup       */ { 0.88f, 3.10f, 0.0060f, 4.40f, 0.00016f, 1.36f, 0.009f, 0.14f, 0.30f, 1 },
+        /* 3: Piezo / Acoustic    */ { 1.15f, 4.80f, 0.0100f, 6.50f, 0.00030f, 1.55f, 0.014f, 0.18f, 0.36f, 2 },
     };
     const pickup_prof_t *pp = &k_pickups[g_params.pickup_type < 4 ? g_params.pickup_type : 0];
 
     float eff_onset_ratio = onset_ratio * pp->rms_scale;
-    if (eff_onset_ratio < 1.15f) eff_onset_ratio = 1.15f;
+    if (eff_onset_ratio < 1.35f) eff_onset_ratio = 1.35f;
 
-    bool rms_spike     = (s_sm.env_fast > prev_slow_rms * eff_onset_ratio) && (s_sm.env_fast > prev_slow_rms + 0.008f);
+    bool rms_spike     = (s_sm.env_fast > prev_slow_rms * eff_onset_ratio) && (s_sm.env_fast > prev_slow_rms + 0.014f);
     bool hfc_spike     = (hop_hfc > prev_slow_hfc * pp->hfc_ratio) && (hop_hfc > pp->hfc_min) && (hop_rms > gate_open);
     bool tkeo_spike    = opt_tkeo && (hop_tkeo > prev_slow_tkeo * pp->tkeo_ratio) && (hop_tkeo > pp->tkeo_min) && (hop_rms > gate_open);
     bool valley_repick = s_sm.note_active && (hop_rms > s_sm.valley_rms * pp->valley_ratio) &&
-                         ((hop_rms - s_sm.valley_rms) > pp->valley_min) && (hop_hfc > prev_slow_hfc * 1.45f);
-    bool mild_pick     = (hop_hfc > prev_slow_hfc * 1.35f && hop_hfc > pp->hfc_min * 0.65f) ||
-                         (hop_tkeo > prev_slow_tkeo * 1.8f && hop_tkeo > pp->tkeo_min * 0.65f);
-    bool phase_break   = s_sm.note_active && (prev_smooth_cl > 0.78f) &&
-                         ((prev_smooth_cl - cur_cl) > pp->phase_drop) && mild_pick && (hop_rms > gate_open);
+                         ((hop_rms - s_sm.valley_rms) > pp->valley_min) &&
+                         (hop_hfc > prev_slow_hfc * 2.5f) && (hop_hfc > pp->hfc_min * 0.85f);
+    bool phase_break   = s_sm.note_active && (prev_smooth_cl > 0.84f) &&
+                         ((prev_smooth_cl - cur_cl) > pp->phase_drop) &&
+                         (hop_hfc > prev_slow_hfc * 2.5f) && (hop_hfc > pp->hfc_min * 0.85f) && (hop_rms > gate_open);
     bool is_onset      = (s_sm.onset_cooldown_hops == 0) && (s_sm.env_gate > gate_open) &&
                          (rms_spike || hfc_spike || tkeo_spike || valley_repick || phase_break);
 
@@ -732,15 +732,9 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
         s_sm.onset_peak = hop_peak;
         s_sm.valley_rms = hop_rms;
         s_sm.transient_blank_hops = pp->blank_hops;
-        // Tight pitch-adaptive cooldown (15..24 ms) -> captures 16th-note gallops & triplets cleanly up to 240 BPM!
-        int cd_ms = 18;
-        if (opt_tkeo) {
-            float t0_ms = (s_sm.last_active_tau_12k >= MIN_LAG_12K)
-                ? ((float)s_sm.last_active_tau_12k * 1000.0f / (float)GS_DECIM_RATE_HZ) : 8.0f;
-            cd_ms = (int)(1.5f * t0_ms);
-            if (cd_ms < 15) cd_ms = 15;
-            if (cd_ms > 24) cd_ms = 24;
-        }
+        // 38 ms cooldown: blocks single-strum attack bounce completely while still allowing
+        // 16th-note gallops up to 240 BPM (62.5 ms/hit) and triplets up to 220 BPM (90 ms/hit)!
+        int cd_ms = 38;
         s_sm.onset_cooldown_hops = (int)((float)cd_ms / dt_ms);
         s_sm.attack_window_hops  = (int)(25.0f / dt_ms);
         s_sm.med_fill = 0;
