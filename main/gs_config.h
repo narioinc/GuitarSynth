@@ -75,8 +75,15 @@ typedef struct {
     volatile uint8_t         split_note;        // 40..72 (default 50 = D3)
     volatile uint8_t         split_high_ch;     // 0..15 (default 1 = Ch 2)
     volatile uint8_t         looper_bars;       // 1, 2, 4, 8
+    volatile uint8_t         looper_track;      // 0..2 active track
+    volatile uint8_t         looper_mute_mask;  // bit0..2 mute mask
     volatile bool            hw_pedal_en;       // Hardware footswitch enable
     volatile uint8_t         pickup_type;       // 0=Passive Humbucker, 1=Single-Coil, 2=Active, 3=Piezo
+    volatile bool            mpe_en;            // MIDI Polyphonic Expression (Ch 2..7)
+    volatile bool            seq_en;            // Custom 16-Step Sequencer
+    volatile uint16_t        seq_gate_mask;     // 16-bit step active mask
+    volatile uint16_t        seq_accent_mask;   // 16-bit step accent mask
+    int8_t                   seq_offsets[16];   // Per-step semitone offset (-12..+12)
     volatile float           gate_open_rms;     // Note-on energy floor (0..1)
     volatile float           gate_close_rms;    // Note-off hysteresis floor (0..1)
     volatile float           onset_ratio;       // Fast/slow RMS ratio for pick retrigger
@@ -114,6 +121,7 @@ typedef struct {
     volatile uint8_t  looper_state;      // 0=IDLE, 1=REC, 2=PLAY, 3=OVERDUB
     volatile uint8_t  ext_clk_bpm;       // 0 if none, else 40..240
     volatile uint16_t looper_events;
+    volatile uint8_t  seq_cur_step;      // 0..15 live sequencer step
 } gs_telemetry_t;
 
 // ============================================================================

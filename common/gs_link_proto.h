@@ -42,6 +42,7 @@ typedef enum {
     GS_CMD_LOOPER_REC    = 10,
     GS_CMD_LOOPER_DUB    = 11,
     GS_CMD_LOOPER_CLEAR  = 12,
+    GS_CMD_LOOPER_UNDO   = 13,
 } gs_cmd_id_t;
 
 typedef struct __attribute__((packed)) {
@@ -83,8 +84,15 @@ typedef struct __attribute__((packed)) {
     uint8_t  split_note;       // 40..72 (default 50 = D3)
     uint8_t  split_high_ch;    // 0..15 (default 1 = Ch 2)
     uint8_t  looper_bars;      // 1, 2, 4, 8
+    uint8_t  looper_track;     // 0..2 active looper track (Track 1..3)
+    uint8_t  looper_mute_mask; // bit0=T1, bit1=T2, bit2=T3 mute flags
     uint8_t  hw_pedal_en;      // 0/1: Hardware Footswitch (GPIO35)
     uint8_t  pickup_type;      // 0=Passive Humbucker, 1=Passive Single-Coil, 2=Active, 3=Piezo/Acoustic
+    uint8_t  mpe_en;           // 0/1: MIDI Polyphonic Expression (Member Ch 2..7)
+    uint8_t  seq_en;           // 0/1: Custom 16-Step Guitar-Driven Sequencer
+    uint16_t seq_gate_mask;    // 16-bit step active mask
+    uint16_t seq_accent_mask;  // 16-bit step accent mask
+    int8_t   seq_offsets[16];  // Per-step semitone offset (-12..+12)
     float    gate_open_rms;
     float    gate_close_rms;
     float    onset_ratio;
@@ -115,6 +123,7 @@ typedef struct __attribute__((packed)) {
     uint8_t  looper_state;      // 0=IDLE, 1=REC, 2=PLAY, 3=OVERDUB
     uint8_t  ext_clk_bpm;       // 0 if no external MIDI clock, else 40..240
     uint16_t looper_events;     // Recorded MIDI note events in looper
+    uint8_t  seq_cur_step;      // 0..15 live sequencer playhead step
     gs_wire_params_t params;
 } gs_wire_telem_t;
 

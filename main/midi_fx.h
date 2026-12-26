@@ -21,10 +21,14 @@ void gs_fx_ext_clock_tick(void);
 void gs_fx_ext_clock_start(void);
 void gs_fx_ext_clock_stop(void);
 
-// Onboard MIDI Micro-Looper commands (safe from Core 0)
+// Onboard 3-Track MIDI Micro-Looper commands (safe from Core 0)
 void gs_looper_cmd_rec_play(void);
 void gs_looper_cmd_overdub(void);
 void gs_looper_cmd_clear(void);
+void gs_looper_cmd_undo(void);
+
+// MPE voice channel helpers (returns active MPE member ch 1..6 when mpe_en, else base_ch)
+uint8_t gs_fx_active_expr_ch(uint8_t base_ch);
 
 #ifdef __cplusplus
 }

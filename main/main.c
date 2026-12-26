@@ -57,8 +57,18 @@ void gs_params_load_preset(gs_play_mode_t mode)
     g_params.split_note       = 50;       // D3
     g_params.split_high_ch    = 1;        // MIDI Ch 2
     g_params.looper_bars      = 2;
+    g_params.looper_track     = 0;
+    g_params.looper_mute_mask = 0;
     g_params.hw_pedal_en      = false;
     g_params.pickup_type      = 2;        // Active Pickup default (EMG 81/60, Fluence)
+    g_params.mpe_en           = false;
+    g_params.seq_en           = false;
+    g_params.seq_gate_mask    = 0xFFFF;
+    g_params.seq_accent_mask  = 0x1111;   // Accent beats 1, 5, 9, 13
+    {
+        static const int8_t k_def_seq[16] = { 0, 0, 12, 0,  7, 0, 12, 0,  5, 0, 12, 0,  7, 10, 12, 7 };
+        memcpy(g_params.seq_offsets, k_def_seq, 16);
+    }
 
     if (mode == GS_MODE_EXPRESSIVE) {
         g_params.pitch_bend_range = 2;    // ±2 semitones (matches Surge XT default!)
@@ -114,13 +124,20 @@ bool gs_params_save_slot(uint8_t slot)
         .split_note       = g_params.split_note,
         .split_high_ch    = g_params.split_high_ch,
         .looper_bars      = g_params.looper_bars,
+        .looper_track     = g_params.looper_track,
+        .looper_mute_mask = g_params.looper_mute_mask,
         .hw_pedal_en      = g_params.hw_pedal_en ? 1 : 0,
         .pickup_type      = g_params.pickup_type,
+        .mpe_en           = g_params.mpe_en ? 1 : 0,
+        .seq_en           = g_params.seq_en ? 1 : 0,
+        .seq_gate_mask    = g_params.seq_gate_mask,
+        .seq_accent_mask  = g_params.seq_accent_mask,
         .gate_open_rms    = g_params.gate_open_rms,
         .gate_close_rms   = g_params.gate_close_rms,
         .onset_ratio      = g_params.onset_ratio,
         .clarity_thresh   = g_params.clarity_thresh,
     };
+    memcpy(wp.seq_offsets, g_params.seq_offsets, 16);
     char key[12];
     snprintf(key, sizeof(key), "slot_%u", (unsigned)slot);
     esp_err_t e1 = nvs_set_blob(h, key, &wp, sizeof(wp));
@@ -175,8 +192,15 @@ bool gs_params_load_slot(uint8_t slot)
     g_params.split_note       = (wp.split_note >= 40 && wp.split_note <= 72) ? wp.split_note : 50;
     g_params.split_high_ch    = wp.split_high_ch & 0x0F;
     g_params.looper_bars      = (wp.looper_bars == 1 || wp.looper_bars == 2 || wp.looper_bars == 4 || wp.looper_bars == 8) ? wp.looper_bars : 2;
+    g_params.looper_track     = wp.looper_track % 3;
+    g_params.looper_mute_mask = wp.looper_mute_mask & 0x07;
     g_params.hw_pedal_en      = (wp.hw_pedal_en != 0);
     g_params.pickup_type      = (wp.pickup_type < 4) ? wp.pickup_type : 2;
+    g_params.mpe_en           = (wp.mpe_en != 0);
+    g_params.seq_en           = (wp.seq_en != 0);
+    g_params.seq_gate_mask    = wp.seq_gate_mask;
+    g_params.seq_accent_mask  = wp.seq_accent_mask;
+    memcpy(g_params.seq_offsets, wp.seq_offsets, 16);
     g_params.gate_open_rms    = wp.gate_open_rms;
     g_params.gate_close_rms   = wp.gate_close_rms;
     g_params.onset_ratio      = wp.onset_ratio;

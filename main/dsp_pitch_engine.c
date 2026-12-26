@@ -662,7 +662,7 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
         if (s_sm.note_active) {
             emit_voices_off(ch);
             if (mode == GS_MODE_EXPRESSIVE && s_sm.last_pb_sent != 0) {
-                gs_midi_pitch_bend(ch, 0);
+                gs_midi_pitch_bend(gs_fx_active_expr_ch(ch), 0);
                 s_sm.last_pb_sent = 0;
             }
             s_sm.note_active = false;
@@ -881,7 +881,7 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
                 s_sm.pb_rate_div = 0;
                 int16_t pb = (int16_t)((delta_semis / pb_range) * 8191.0f);
                 if (abs((int)pb - (int)s_sm.last_pb_sent) >= pb_min_delta) {
-                    gs_midi_pitch_bend(ch, pb);
+                    gs_midi_pitch_bend(gs_fx_active_expr_ch(ch), pb);
                     s_sm.last_pb_sent = pb;
                 }
             }
@@ -1094,14 +1094,15 @@ static void process_audio_chunk(const int16_t *pcm48, int n48, float dt_ms)
     if (g_params.timbre_cc_en && (++s_timbre_div >= (int)(8.0f / dt_ms))) {
         s_timbre_div = 0;
         if (s_sm.note_active || g_telem.poly_count > 0) {
+            uint8_t ech = gs_fx_active_expr_ch(ch);
             if (abs(bright_cc - (int)s_last_timbre_cc) >= 2) {
-                gs_midi_cc(ch, 74, (uint8_t)bright_cc);
+                gs_midi_cc(ech, 74, (uint8_t)bright_cc);
                 s_last_timbre_cc = (uint8_t)bright_cc;
             }
             int at = (int)(sqrtf(hop_rms) * 180.0f);
             if (at > 127) at = 127;
             if (abs(at - (int)s_last_aftertouch) >= 2) {
-                gs_midi_channel_pressure(ch, (uint8_t)at);
+                gs_midi_channel_pressure(ech, (uint8_t)at);
                 s_last_aftertouch = (uint8_t)at;
             }
         }

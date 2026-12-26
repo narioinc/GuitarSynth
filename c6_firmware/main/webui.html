@@ -45,6 +45,11 @@
   pre{background:#070a10;border:1px solid var(--border);border-radius:8px;padding:10px;height:145px;overflow:auto;font-size:.75rem;color:#93c5fd;margin:0;white-space:pre-wrap}
   .row2{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}
   .slots{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:8px}
+  .seq-grid{display:grid;grid-template-columns:repeat(8,1fr);gap:4px;margin:8px 0}
+  .step{background:#0f172a;border:1px solid var(--border);border-radius:6px;padding:5px 2px;text-align:center;cursor:pointer;font-size:.7rem;user-select:none}
+  .step.on{background:#0c4a6e;border-color:var(--accent);color:#fff}
+  .step.acc{border-color:var(--amber);box-shadow:inset 0 0 0 1px var(--amber)}
+  .step.now{outline:2px solid var(--green)}
 </style>
 </head>
 <body>
@@ -145,6 +150,7 @@
         </select></div>
     </div>
     <div class="tog"><span>Timbre Expression (CC#74 + Aftertouch)</span><input type="checkbox" id="tTimbre" onchange="pushParams()"></div>
+    <div class="tog"><span>MPE Mode (Per-Note Ch 2–7 Bend/Slide)</span><input type="checkbox" id="tMpe" onchange="pushParams()"></div>
     <div class="tog"><span>0.5 ms Overlapped Sub-Hop (2 kHz DSP)</span><input type="checkbox" id="tSubhop" onchange="pushParams()"></div>
     <div class="tog"><span>Hardware Footswitch (Hold / Preset / Panic)</span><input type="checkbox" id="tPedal" onchange="pushParams()"></div>
   </div>
@@ -234,8 +240,8 @@
     <div class="tog"><span>Probability &amp; 1/32 Ratchet Fills</span><input type="checkbox" id="tRatchet" onchange="pushParams()"></div>
     <div class="tog"><span>External USB MIDI Clock Sync (0xF8)</span><input type="checkbox" id="tExtClk" onchange="pushParams()"></div>
     <hr style="border:none;border-top:1px solid var(--border);margin:10px 0">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-      <span style="font-size:.82rem;font-weight:600">MIDI Micro-Looper</span>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+      <span style="font-size:.82rem;font-weight:600">3-Track MIDI Micro-Looper</span>
       <span id="bLoop" class="badge">IDLE (0 ev)</span>
     </div>
     <div class="row2">
@@ -243,12 +249,31 @@
         <option value="1">1 Bar</option><option value="2" selected>2 Bars</option>
         <option value="4">4 Bars</option><option value="8">8 Bars</option>
       </select>
-      <div class="btn-row" style="margin:0">
-        <button id="btnLoopRec" class="danger" onclick="sendCmd(10)">Rec/Play</button>
-        <button id="btnLoopDub" onclick="sendCmd(11)">Dub</button>
-        <button onclick="sendCmd(12)">Clear</button>
-      </div>
+      <select id="pLoopTrk" onchange="pushParams()">
+        <option value="0" selected>Track 1 (Bass)</option>
+        <option value="1">Track 2 (Chords)</option>
+        <option value="2">Track 3 (Lead)</option>
+      </select>
     </div>
+    <div class="btn-row" style="margin-bottom:8px">
+      <button id="btnLoopRec" class="danger" onclick="sendCmd(10)">Rec/Play</button>
+      <button id="btnLoopDub" onclick="sendCmd(11)">Dub</button>
+      <button onclick="sendCmd(13)">Undo</button>
+      <button onclick="sendCmd(12)">Clear</button>
+      <button id="mT0" onclick="toggleMute(0)">M1</button>
+      <button id="mT1" onclick="toggleMute(1)">M2</button>
+      <button id="mT2" onclick="toggleMute(2)">M3</button>
+    </div>
+    <hr style="border:none;border-top:1px solid var(--border);margin:10px 0">
+    <div class="tog"><span>Custom 16-Step Guitar Sequencer</span><input type="checkbox" id="tSeq" onchange="pushParams()"></div>
+    <div class="btn-row" style="margin-bottom:4px">
+      <button onclick="seqPreset(0)">Synthwave</button>
+      <button onclick="seqPreset(1)">Octave Bass</button>
+      <button onclick="seqPreset(2)">Acid 303</button>
+      <button onclick="seqPreset(3)">All On</button>
+    </div>
+    <div class="seq-grid" id="seqGrid"></div>
+    <div style="font-size:.7rem;color:var(--muted)">Click step: On/Off &nbsp;|&nbsp; Right-click / Shift-click: Accent &amp; +Octave</div>
   </div>
 
   <div class="card">
@@ -292,7 +317,39 @@
 <script>
 const NAMES=["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"];
 const LOOP_ST=["IDLE","REC","PLAY","OVERDUB"];
-let synced=false, activeSlot=0, tapTimes=[];
+let synced=false, activeSlot=0, tapTimes=[], loopMute=0, seqStep=0;
+let seqGate=0xFFFF, seqAcc=0x1111, seqOff=[0,0,12,0,7,0,12,0,5,0,12,0,7,10,12,7];
+
+function renderSeq(){
+  const g=document.getElementById('seqGrid'); if(!g) return;
+  g.innerHTML='';
+  for(let i=0;i<16;i++){
+    const d=document.createElement('div');
+    const on=(seqGate&(1<<i))!==0, acc=(seqAcc&(1<<i))!==0;
+    d.className='step'+(on?' on':'')+(acc?' acc':'')+(i===seqStep?' now':'');
+    const o=seqOff[i];
+    d.textContent=(o>0?'+'+o:o);
+    d.onclick=(e)=>{
+      if(e.shiftKey){ seqAcc^=(1<<i); seqOff[i]=seqOff[i]===12?0:12; }
+      else{ seqGate^=(1<<i); }
+      renderSeq(); pushParams();
+    };
+    d.oncontextmenu=(e)=>{ e.preventDefault(); seqAcc^=(1<<i); seqOff[i]=(seqOff[i]===0?7:(seqOff[i]===7?12:0)); renderSeq(); pushParams(); };
+    g.appendChild(d);
+  }
+}
+function seqPreset(id){
+  if(id===0){ seqGate=0xFFFF; seqAcc=0x1111; seqOff=[0,0,12,0,7,0,12,0,5,0,12,0,7,10,12,7]; }
+  else if(id===1){ seqGate=0xFFFF; seqAcc=0x5555; seqOff=[0,12,0,12,0,12,0,12,0,12,0,12,0,12,7,12]; }
+  else if(id===2){ seqGate=0xDF7B; seqAcc=0x2491; seqOff=[0,0,12,3,0,7,12,0,0,10,0,12,7,3,0,12]; }
+  else{ seqGate=0xFFFF; seqAcc=0x1111; seqOff=Array(16).fill(0); }
+  renderSeq(); pushParams();
+}
+function toggleMute(t){
+  loopMute^=(1<<t);
+  for(let i=0;i<3;i++) document.getElementById('mT'+i).className=(loopMute&(1<<i))?'danger':'';
+  pushParams();
+}
 function uiVal(id,v){document.getElementById(id).textContent=v;}
 function noteName(n){return n<0?"---":NAMES[n%12]+(Math.floor(n/12)-1);}
 
@@ -336,6 +393,7 @@ async function poll(){
 
     const ls=d.looper_state||0;
     setB('bLoop',LOOP_ST[ls]+' ('+(d.looper_events||0)+' ev)',ls===1?'rec':(ls>=2?'ok':''));
+    if(d.params.seq_en && d.seq_cur_step!==seqStep){ seqStep=d.seq_cur_step; renderSeq(); }
     setB('bClk',(d.params.arp_ext_clk_en && d.ext_clk_bpm>=40)?('EXT '+d.ext_clk_bpm+' BPM'):'INT CLK',
          (d.params.arp_ext_clk_en && d.ext_clk_bpm>=40)?'ok':'');
 
@@ -379,6 +437,7 @@ async function poll(){
       document.getElementById('pHarm').value=p.harmony_semi;
       document.getElementById('pVel').value=p.vel_curve;
       document.getElementById('tTimbre').checked=!!p.timbre_cc_en;
+      document.getElementById('tMpe').checked=!!p.mpe_en;
       document.getElementById('tSubhop').checked=!!p.subhop_en;
       document.getElementById('tPedal').checked=!!p.hw_pedal_en;
       document.getElementById('pChord').value=p.chord_mode||0;
@@ -399,6 +458,14 @@ async function poll(){
       document.getElementById('tRatchet').checked=!!p.arp_ratchet_en;
       document.getElementById('tExtClk').checked=!!p.arp_ext_clk_en;
       document.getElementById('pLoopBars').value=p.looper_bars||2;
+      document.getElementById('pLoopTrk').value=p.looper_track||0;
+      loopMute=p.looper_mute_mask||0;
+      for(let i=0;i<3;i++) document.getElementById('mT'+i).className=(loopMute&(1<<i))?'danger':'';
+      document.getElementById('tSeq').checked=!!p.seq_en;
+      if(p.seq_gate_mask!==undefined) seqGate=p.seq_gate_mask;
+      if(p.seq_accent_mask!==undefined) seqAcc=p.seq_accent_mask;
+      if(p.seq_offsets && p.seq_offsets.length===16) seqOff=p.seq_offsets.slice();
+      renderSeq();
       document.getElementById('pNotch').value=p.hum_notch_hz;
       document.getElementById('pGo').value=p.gate_open_rms.toFixed(3); uiVal('vGo',p.gate_open_rms.toFixed(3));
       document.getElementById('pGc').value=p.gate_close_rms.toFixed(4); uiVal('vGc',p.gate_close_rms.toFixed(4));
@@ -431,6 +498,7 @@ async function pushParams(){
     harmony_semi: +document.getElementById('pHarm').value,
     vel_curve: +document.getElementById('pVel').value,
     timbre_cc_en: document.getElementById('tTimbre').checked?1:0,
+    mpe_en: document.getElementById('tMpe').checked?1:0,
     subhop_en: document.getElementById('tSubhop').checked?1:0,
     hw_pedal_en: document.getElementById('tPedal').checked?1:0,
     pickup_type: +document.getElementById('pPickup').value,
@@ -452,6 +520,12 @@ async function pushParams(){
     arp_ratchet_en: document.getElementById('tRatchet').checked?1:0,
     arp_ext_clk_en: document.getElementById('tExtClk').checked?1:0,
     looper_bars: +document.getElementById('pLoopBars').value,
+    looper_track: +document.getElementById('pLoopTrk').value,
+    looper_mute_mask: loopMute,
+    seq_en: document.getElementById('tSeq').checked?1:0,
+    seq_gate_mask: seqGate,
+    seq_accent_mask: seqAcc,
+    seq_offsets: seqOff,
     hum_notch_hz: +document.getElementById('pNotch').value,
     gate_open_rms: +document.getElementById('pGo').value,
     gate_close_rms: +document.getElementById('pGc').value,
@@ -505,6 +579,7 @@ function collectParams(){
     harmony_semi: +document.getElementById('pHarm').value,
     vel_curve: +document.getElementById('pVel').value,
     timbre_cc_en: document.getElementById('tTimbre').checked?1:0,
+    mpe_en: document.getElementById('tMpe').checked?1:0,
     subhop_en: document.getElementById('tSubhop').checked?1:0,
     hw_pedal_en: document.getElementById('tPedal').checked?1:0,
     pickup_type: +document.getElementById('pPickup').value,
@@ -526,6 +601,12 @@ function collectParams(){
     arp_ratchet_en: document.getElementById('tRatchet').checked?1:0,
     arp_ext_clk_en: document.getElementById('tExtClk').checked?1:0,
     looper_bars: +document.getElementById('pLoopBars').value,
+    looper_track: +document.getElementById('pLoopTrk').value,
+    looper_mute_mask: loopMute,
+    seq_en: document.getElementById('tSeq').checked?1:0,
+    seq_gate_mask: seqGate,
+    seq_accent_mask: seqAcc,
+    seq_offsets: seqOff,
     hum_notch_hz: +document.getElementById('pNotch').value,
     gate_open_rms: +document.getElementById('pGo').value,
     gate_close_rms: +document.getElementById('pGc').value,
@@ -548,6 +629,7 @@ async function uploadOta(){
   m.textContent=r.ok?'Update OK! Rebooting...':'Update failed ('+r.status+')';
 }
 renderSlots();
+renderSeq();
 setInterval(poll,150);
 poll();
 </script>

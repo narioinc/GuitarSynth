@@ -385,13 +385,22 @@ static esp_err_t status_get_handler(httpd_req_t *req)
         snprintf(poly_arr + po, sizeof(poly_arr) - po, "]");
     }
 
-    static char resp[LOG_RING_SIZE + 2048];
+    char seq_arr[96] = "[0,0,12,0,7,0,12,0,5,0,12,0,7,10,12,7]";
+    {
+        int so = snprintf(seq_arr, sizeof(seq_arr), "[");
+        for (int i = 0; i < 16; i++) {
+            so += snprintf(seq_arr + so, sizeof(seq_arr) - so, "%s%d", i ? "," : "", (int)s_telem.params.seq_offsets[i]);
+        }
+        snprintf(seq_arr + so, sizeof(seq_arr) - so, "]");
+    }
+
+    static char resp[LOG_RING_SIZE + 2304];
     int n = snprintf(resp, sizeof(resp),
         "{\"sdio_ok\":%s,\"wifi_mode\":\"%s\",\"ip\":\"%s\","
         "\"nux_streaming\":%s,\"midi_mounted\":%s,\"sustain_hold\":%s,\"calib_busy\":%s,"
         "\"rms\":%.5f,\"peak\":%.5f,\"detected_hz\":%.2f,\"clarity\":%.3f,\"cents_offset\":%.1f,"
         "\"active_note\":%d,\"active_scale\":%u,\"timbre_brightness\":%u,\"poly_notes\":%s,"
-        "\"looper_state\":%u,\"ext_clk_bpm\":%u,\"looper_events\":%u,"
+        "\"looper_state\":%u,\"ext_clk_bpm\":%u,\"looper_events\":%u,\"seq_cur_step\":%u,"
         "\"dsp_us_last\":%lu,\"dsp_us_max\":%lu,"
         "\"usb_isoc_pkts\":%lu,\"usb_isoc_errors\":%lu,\"midi_tx_count\":%lu,"
         "\"raw_l_peak\":%ld,\"raw_r_peak\":%ld,"
@@ -401,7 +410,9 @@ static esp_err_t status_get_handler(httpd_req_t *req)
         "\"arp_en\":%u,\"arp_bpm\":%u,\"arp_pattern\":%u,\"arp_octaves\":%u,\"arp_div\":%u,"
         "\"arp_swing\":%u,\"arp_gate_pct\":%u,\"arp_ratchet_en\":%u,\"arp_ext_clk_en\":%u,"
         "\"hum_notch_hz\":%u,\"subhop_en\":%u,\"chord_mode\":%u,\"chord_voicing\":%u,"
-        "\"split_en\":%u,\"split_note\":%u,\"split_high_ch\":%u,\"looper_bars\":%u,\"hw_pedal_en\":%u,\"pickup_type\":%u,"
+        "\"split_en\":%u,\"split_note\":%u,\"split_high_ch\":%u,\"looper_bars\":%u,"
+        "\"looper_track\":%u,\"looper_mute_mask\":%u,\"hw_pedal_en\":%u,\"pickup_type\":%u,"
+        "\"mpe_en\":%u,\"seq_en\":%u,\"seq_gate_mask\":%u,\"seq_accent_mask\":%u,\"seq_offsets\":%s,"
         "\"active_slot\":%u,"
         "\"gate_open_rms\":%.4f,\"gate_close_rms\":%.4f,"
         "\"onset_ratio\":%.2f,\"clarity_thresh\":%.3f},"
@@ -415,6 +426,7 @@ static esp_err_t status_get_handler(httpd_req_t *req)
         (int)s_telem.active_note, (unsigned)s_telem.active_scale,
         (unsigned)s_telem.timbre_brightness, poly_arr,
         (unsigned)s_telem.looper_state, (unsigned)s_telem.ext_clk_bpm, (unsigned)s_telem.looper_events,
+        (unsigned)s_telem.seq_cur_step,
         (unsigned long)s_telem.dsp_us_last, (unsigned long)s_telem.dsp_us_max,
         (unsigned long)s_telem.usb_isoc_pkts, (unsigned long)s_telem.usb_isoc_errors,
         (unsigned long)s_telem.midi_tx_count,
@@ -435,8 +447,11 @@ static esp_err_t status_get_handler(httpd_req_t *req)
         (unsigned)s_telem.params.subhop_en, (unsigned)s_telem.params.chord_mode,
         (unsigned)s_telem.params.chord_voicing, (unsigned)s_telem.params.split_en,
         (unsigned)s_telem.params.split_note, (unsigned)s_telem.params.split_high_ch,
-        (unsigned)s_telem.params.looper_bars, (unsigned)s_telem.params.hw_pedal_en,
-        (unsigned)s_telem.params.pickup_type,
+        (unsigned)s_telem.params.looper_bars,
+        (unsigned)s_telem.params.looper_track, (unsigned)s_telem.params.looper_mute_mask,
+        (unsigned)s_telem.params.hw_pedal_en, (unsigned)s_telem.params.pickup_type,
+        (unsigned)s_telem.params.mpe_en, (unsigned)s_telem.params.seq_en,
+        (unsigned)s_telem.params.seq_gate_mask, (unsigned)s_telem.params.seq_accent_mask, seq_arr,
         (unsigned)s_telem.params.active_slot,
         s_telem.params.gate_open_rms, s_telem.params.gate_close_rms,
         s_telem.params.onset_ratio, s_telem.params.clarity_thresh,
@@ -508,8 +523,31 @@ static esp_err_t params_post_handler(httpd_req_t *req)
         if (json_get_num(body, "split_note", &v))       wp.split_note = (uint8_t)v;
         if (json_get_num(body, "split_high_ch", &v))    wp.split_high_ch = (uint8_t)v;
         if (json_get_num(body, "looper_bars", &v))      wp.looper_bars = (uint8_t)v;
+        if (json_get_num(body, "looper_track", &v))     wp.looper_track = (uint8_t)v;
+        if (json_get_num(body, "looper_mute_mask", &v)) wp.looper_mute_mask = (uint8_t)v;
         if (json_get_num(body, "hw_pedal_en", &v))      wp.hw_pedal_en = (uint8_t)v;
         if (json_get_num(body, "pickup_type", &v))      wp.pickup_type = (uint8_t)v;
+        if (json_get_num(body, "mpe_en", &v))           wp.mpe_en = (uint8_t)v;
+        if (json_get_num(body, "seq_en", &v))           wp.seq_en = (uint8_t)v;
+        if (json_get_num(body, "seq_gate_mask", &v))    wp.seq_gate_mask = (uint16_t)v;
+        if (json_get_num(body, "seq_accent_mask", &v))  wp.seq_accent_mask = (uint16_t)v;
+        const char *sa = strstr(body, "\"seq_offsets\"");
+        if (sa) {
+            const char *br = strchr(sa, '[');
+            if (br) {
+                br++;
+                for (int i = 0; i < 16 && *br; i++) {
+                    char *endp = NULL;
+                    long val = strtol(br, &endp, 10);
+                    if (endp == br) break;
+                    if (val < -12) val = -12;
+                    if (val >  12) val =  12;
+                    wp.seq_offsets[i] = (int8_t)val;
+                    br = endp;
+                    while (*br == ',' || *br == ' ') br++;
+                }
+            }
+        }
         if (json_get_num(body, "gate_open_rms", &v))    wp.gate_open_rms = (float)v;
         if (json_get_num(body, "gate_close_rms", &v))   wp.gate_close_rms = (float)v;
         if (json_get_num(body, "onset_ratio", &v))      wp.onset_ratio = (float)v;

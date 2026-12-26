@@ -151,8 +151,20 @@ static void handle_rx_frame(const uint8_t *buf, size_t len)
         g_params.split_note       = (wp.split_note >= 40 && wp.split_note <= 72) ? wp.split_note : 50;
         g_params.split_high_ch    = wp.split_high_ch & 0x0F;
         g_params.looper_bars      = (wp.looper_bars == 1 || wp.looper_bars == 2 || wp.looper_bars == 4 || wp.looper_bars == 8) ? wp.looper_bars : 2;
+        g_params.looper_track     = wp.looper_track % 3;
+        g_params.looper_mute_mask = wp.looper_mute_mask & 0x07;
         g_params.hw_pedal_en      = (wp.hw_pedal_en != 0);
         g_params.pickup_type      = (wp.pickup_type < 4) ? wp.pickup_type : 2;
+        g_params.mpe_en           = (wp.mpe_en != 0);
+        g_params.seq_en           = (wp.seq_en != 0);
+        g_params.seq_gate_mask    = wp.seq_gate_mask;
+        g_params.seq_accent_mask  = wp.seq_accent_mask;
+        for (int i = 0; i < 16; i++) {
+            int8_t o = wp.seq_offsets[i];
+            if (o < -12) o = -12;
+            if (o >  12) o =  12;
+            g_params.seq_offsets[i] = o;
+        }
         g_params.gate_open_rms    = wp.gate_open_rms;
         g_params.gate_close_rms   = wp.gate_close_rms;
         g_params.onset_ratio      = wp.onset_ratio;
@@ -221,7 +233,11 @@ static void handle_rx_frame(const uint8_t *buf, size_t len)
                 break;
             case GS_CMD_LOOPER_CLEAR:
                 gs_looper_cmd_clear();
-                gs_sdio_send_log("[SYS] Looper cleared");
+                gs_sdio_send_log("[SYS] Looper track cleared");
+                break;
+            case GS_CMD_LOOPER_UNDO:
+                gs_looper_cmd_undo();
+                gs_sdio_send_log("[SYS] Looper undo last overdub");
                 break;
             default:
                 break;
@@ -305,6 +321,7 @@ static void sdio_host_task(void *arg)
                 .looper_state    = g_telem.looper_state,
                 .ext_clk_bpm     = g_telem.ext_clk_bpm,
                 .looper_events   = g_telem.looper_events,
+                .seq_cur_step    = g_telem.seq_cur_step,
                 .params = {
                     .mode             = (uint8_t)g_params.mode,
                     .input_chan       = (uint8_t)g_params.input_chan,
@@ -336,14 +353,21 @@ static void sdio_host_task(void *arg)
                     .split_note       = g_params.split_note,
                     .split_high_ch    = g_params.split_high_ch,
                     .looper_bars      = g_params.looper_bars,
+                    .looper_track     = g_params.looper_track,
+                    .looper_mute_mask = g_params.looper_mute_mask,
                     .hw_pedal_en      = g_params.hw_pedal_en ? 1 : 0,
                     .pickup_type      = g_params.pickup_type,
+                    .mpe_en           = g_params.mpe_en ? 1 : 0,
+                    .seq_en           = g_params.seq_en ? 1 : 0,
+                    .seq_gate_mask    = g_params.seq_gate_mask,
+                    .seq_accent_mask  = g_params.seq_accent_mask,
                     .gate_open_rms    = g_params.gate_open_rms,
                     .gate_close_rms   = g_params.gate_close_rms,
                     .onset_ratio      = g_params.onset_ratio,
                     .clarity_thresh   = g_params.clarity_thresh,
                 },
             };
+            memcpy(t.params.seq_offsets, g_params.seq_offsets, 16);
             memcpy(t.poly_notes, (const void *)g_telem.poly_notes, 6);
             send_sdio_frame(GS_MSG_TELEMETRY, &t, sizeof(t));
         }
