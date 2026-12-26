@@ -484,8 +484,10 @@ static pitch_result_t estimate_pitch_hybrid(const float *hist_buf, float clarity
 typedef struct {
     bool     note_active;
     int8_t   base_midi_note;       // Detected guitar MIDI note (pre-transpose)
+    int8_t   prev_retrigger_note;  // Remembered note right before onset for 1ms same-string gallop re-lock!
     int8_t   sent_primary_note;    // Actual primary MIDI note sent (post-transpose)
     int8_t   sent_harmony_note;    // Optional harmony MIDI note sent (-1 if none)
+    float    smooth_clarity;       // Smoothed clarity baseline to detect pick phase-breaks (upstrokes!)
     int      last_active_tau_12k;  // Lag of ringing note (for Upgrade #1 Comb-Notch Canceller)
     int      comb_tau_12k;         // Active comb-notch lag to cancel old arpeggio string
     int      comb_hops_left;       // Remaining hops (ms) of arpeggio comb cancellation
@@ -519,11 +521,12 @@ typedef struct {
 } midi_sm_t;
 
 static DRAM_ATTR midi_sm_t s_sm = {
-    .base_midi_note    = -1,
-    .sent_primary_note = -1,
-    .sent_harmony_note = -1,
-    .candidate_note    = -1,
-    .track_lpf_alpha   = 1.0f,
+    .base_midi_note      = -1,
+    .prev_retrigger_note = -1,
+    .sent_primary_note   = -1,
+    .sent_harmony_note   = -1,
+    .candidate_note      = -1,
+    .track_lpf_alpha     = 1.0f,
 };
 
 static inline float median3(float a, float b, float c)
@@ -668,48 +671,69 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
         }
         s_sm.stable_count = 0;
         s_sm.candidate_note = -1;
+        s_sm.prev_retrigger_note = -1;
         s_sm.onset_peak = 0.0f;
+        s_sm.smooth_clarity = 0.0f;
         s_sm.med_fill = 0;
         s_sm.comb_hops_left = 0;
         return;
     }
 
-    // 2. True Pick-Attack Onset Detection (Gallop / Triplet / Alternate-Pick Tuned!)
-    bool rms_spike     = (s_sm.env_fast > prev_slow_rms * onset_ratio) && (s_sm.env_fast > prev_slow_rms + 0.012f);
-    bool hfc_spike     = (hop_hfc > prev_slow_hfc * 2.8f) && (hop_hfc > 0.0045f) && (hop_rms > gate_open);
-    bool tkeo_spike    = opt_tkeo && (hop_tkeo > prev_slow_tkeo * 3.8f) && (hop_tkeo > 0.00012f) && (hop_rms > gate_open);
-    bool valley_repick = s_sm.note_active && (hop_rms > s_sm.valley_rms * 1.35f) &&
-                         ((hop_rms - s_sm.valley_rms) > 0.006f) && (hop_hfc > prev_slow_hfc * 1.9f);
+    // Track smoothed clarity baseline during sustain (for Pitch-Synchronous Phase-Break detection!)
+    float cur_cl = pr->valid ? pr->clarity : 0.0f;
+    float prev_smooth_cl = s_sm.smooth_clarity;
+    if (s_sm.note_active && cur_cl > 0.5f) {
+        s_sm.smooth_clarity = (s_sm.smooth_clarity < 0.5f) ? cur_cl : (0.85f * s_sm.smooth_clarity + 0.15f * cur_cl);
+    }
+
+    // 2. True Pick-Attack Onset Detection (Downstroke + Soft Upstroke + Gallop + Triplet + Palm-Mute!)
+    //    - rms_spike:     Classic energy jump
+    //    - hfc_spike:     >3 kHz pick scrape burst (transient-clamped baseline)
+    //    - tkeo_spike:    3-sample Teager-Kaiser instantaneous energy spike
+    //    - valley_repick: Pick-contact dip -> rebound on an already-vibrating string
+    //    - phase_break:   Sudden periodicity/clarity dip when pick touches string + mild HFC/TKEO (catches light upstrokes!)
+    bool rms_spike     = (s_sm.env_fast > prev_slow_rms * onset_ratio) && (s_sm.env_fast > prev_slow_rms + 0.010f);
+    bool hfc_spike     = (hop_hfc > prev_slow_hfc * 2.4f) && (hop_hfc > 0.0038f) && (hop_rms > gate_open);
+    bool tkeo_spike    = opt_tkeo && (hop_tkeo > prev_slow_tkeo * 3.2f) && (hop_tkeo > 0.00009f) && (hop_rms > gate_open);
+    bool valley_repick = s_sm.note_active && (hop_rms > s_sm.valley_rms * 1.28f) &&
+                         ((hop_rms - s_sm.valley_rms) > 0.005f) && (hop_hfc > prev_slow_hfc * 1.65f);
+    bool mild_pick     = (hop_hfc > prev_slow_hfc * 1.45f && hop_hfc > 0.0025f) ||
+                         (hop_tkeo > prev_slow_tkeo * 2.0f && hop_tkeo > 0.00006f);
+    bool phase_break   = s_sm.note_active && (prev_smooth_cl > 0.80f) &&
+                         ((prev_smooth_cl - cur_cl) > 0.08f) && mild_pick && (hop_rms > gate_open);
     bool is_onset      = (s_sm.onset_cooldown_hops == 0) && (s_sm.env_gate > gate_open) &&
-                         (rms_spike || hfc_spike || tkeo_spike || valley_repick);
+                         (rms_spike || hfc_spike || tkeo_spike || valley_repick || phase_break);
 
     if (is_onset) {
         *out_just_onset = true;
         s_sm.onset_peak = hop_peak;
         s_sm.valley_rms = hop_rms;
         s_sm.transient_blank_hops = 1;
-        // Pitch-adaptive cooldown (18..28 ms) -> handles 16th-note gallops & triplets up to 220+ BPM!
-        int cd_ms = 22;
+        // Tight pitch-adaptive cooldown (15..24 ms) -> captures 16th-note gallops & triplets cleanly up to 240 BPM!
+        int cd_ms = 18;
         if (opt_tkeo) {
             float t0_ms = (s_sm.last_active_tau_12k >= MIN_LAG_12K)
                 ? ((float)s_sm.last_active_tau_12k * 1000.0f / (float)GS_DECIM_RATE_HZ) : 8.0f;
-            cd_ms = (int)(1.8f * t0_ms);
-            if (cd_ms < 18) cd_ms = 18;
-            if (cd_ms > 28) cd_ms = 28;
+            cd_ms = (int)(1.5f * t0_ms);
+            if (cd_ms < 15) cd_ms = 15;
+            if (cd_ms > 24) cd_ms = 24;
         }
         s_sm.onset_cooldown_hops = (int)((float)cd_ms / dt_ms);
         s_sm.attack_window_hops  = (int)(25.0f / dt_ms);
         s_sm.med_fill = 0;
         if (s_sm.note_active) {
+            s_sm.prev_retrigger_note = s_sm.base_midi_note;
             if (s_sm.last_active_tau_12k >= MIN_LAG_12K && s_sm.last_active_tau_12k <= MAX_LAG_12K) {
                 s_sm.comb_tau_12k   = s_sm.last_active_tau_12k;
-                s_sm.comb_hops_left = 35;
+                s_sm.comb_hops_left = 30;
             }
             emit_voices_off(ch);
             s_sm.note_active = false;
             s_sm.base_midi_note = -1;
             g_telem.active_note = -1;
             s_sm.stable_count = 0;
+        } else {
+            s_sm.prev_retrigger_note = -1;
         }
     } else if (hop_peak > s_sm.onset_peak && !s_sm.note_active) {
         s_sm.onset_peak = hop_peak;
@@ -751,11 +775,16 @@ static void update_midi_state_machine(float hop_rms, float hop_peak, float hop_h
             return;
         }
 
-        if (pr->clarity >= 0.88f || (nearest == s_sm.candidate_note && ++s_sm.stable_count >= 1)) {
+        // Same-string gallop/triplet fast-relock: if we just re-picked the same string,
+        // lock immediately at clarity >= 0.72 (zero 2-hop wait, zero dropped palm-muted hits!)
+        bool same_string_fast = (s_sm.prev_retrigger_note == nearest) && (pr->clarity >= 0.72f);
+        if (same_string_fast || pr->clarity >= 0.86f || (nearest == s_sm.candidate_note && ++s_sm.stable_count >= 1)) {
             uint8_t vel = rms_to_velocity(s_sm.onset_peak > hop_peak ? s_sm.onset_peak : hop_peak);
             s_sm.base_midi_note      = nearest;
+            s_sm.prev_retrigger_note = -1;
             s_sm.last_active_tau_12k = pr->best_tau;
             s_sm.smoothed_midi       = (float)nearest;
+            s_sm.smooth_clarity      = pr->clarity;
             s_sm.note_active         = true;
             s_sm.stable_count        = 0;
 
